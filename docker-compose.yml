@@ -1,0 +1,50 @@
+# LipReader – Frontend (Caddy, HTTPS) + Backend (FastAPI, PyTorch)
+#   cp .env.example .env      # SITE_ADDRESS usw. anpassen
+#   docker compose up -d --build
+# GPU (NVIDIA): docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+name: lipreader
+
+services:
+  backend:
+    build:
+      context: ./backend
+      args:
+        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
+    environment:
+      LIPREADER_CHECKPOINT: /weights/${LIPREADER_CHECKPOINT_FILE:-vsr_trlrs2lrs3vox2avsp_base.pth}
+      LIPREADER_DEVICE: ${LIPREADER_DEVICE:-auto}
+      LIPREADER_BEAM_SIZE: ${LIPREADER_BEAM_SIZE:-0}
+      LIPREADER_MAX_UPLOAD_MB: ${LIPREADER_MAX_UPLOAD_MB:-200}
+      LIPREADER_MAX_VIDEO_SECONDS: ${LIPREADER_MAX_VIDEO_SECONDS:-600}
+      LIPREADER_ALLOWED_ORIGINS: ${LIPREADER_ALLOWED_ORIGINS:-}
+    volumes:
+      - ./models:/weights:ro
+    # Videos werden nie gespeichert: Dateisystem schreibgeschützt, /tmp liegt im RAM
+    read_only: true
+    tmpfs:
+      - /tmp
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        PUBLIC_URL: https://${SITE_ADDRESS:-localhost}
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

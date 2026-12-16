@@ -1,0 +1,13 @@
+/.env
+models/*
+!models/.gitkeep
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+frontend/public/mediapipe/
+frontend/public/models/
+.claude/
+build/

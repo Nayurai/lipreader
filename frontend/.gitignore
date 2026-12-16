@@ -1,0 +1,5 @@
+node_modules
+dist
+# von scripts/prepare-assets.mjs erzeugt
+public/mediapipe
+public/models

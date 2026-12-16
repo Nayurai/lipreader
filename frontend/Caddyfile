@@ -1,0 +1,36 @@
+# SITE_ADDRESS steuert das Zertifikat:
+#   localhost / IP-Adresse  → Caddy-eigene CA (Browser-Warnung einmalig bestätigen)
+#   lipreader.example.com   → automatisch Let's Encrypt (Ports 80/443 müssen erreichbar sein)
+{$SITE_ADDRESS:localhost} {
+	encode zstd gzip
+
+	header {
+		# Kamera nur für diese Seite, Mikrofon grundsätzlich aus
+		Permissions-Policy "camera=(self), microphone=(), geolocation=()"
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	@backend path /api/* /ws/*
+	handle @backend {
+		reverse_proxy backend:8000 {
+			# NDJSON-Fortschritt des Datei-Modus sofort durchreichen
+			flush_interval -1
+		}
+	}
+
+	handle {
+		root * /srv
+		@hashed path /assets/*
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+		try_files {path} /index.html
+		file_server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

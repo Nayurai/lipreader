@@ -1,0 +1,4 @@
+# Zeilenenden immer LF – wichtig für Shell-Skripte, Dockerfiles und den Space-Build
+* text=auto eol=lf
+*.png binary
+*.ps1 text eol=crlf

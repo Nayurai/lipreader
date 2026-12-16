@@ -1,0 +1,14 @@
+# NVIDIA-GPU für das Backend (benötigt NVIDIA-Treiber + NVIDIA Container Toolkit auf dem Host)
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+services:
+  backend:
+    build:
+      args:
+        TORCH_INDEX_URL: https://download.pytorch.org/whl/cu121
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
