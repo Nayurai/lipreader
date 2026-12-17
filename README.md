@@ -50,8 +50,10 @@ LipReader/
 │   ├── src/            main · i18n · live · file · lib/ (camera, landmarker, mouth, face, segmenter, socket, jpeg.worker, overlay, transcript, upload)
 │   └── scripts/        prepare-assets (MediaPipe lokal) · make-og-image (Vorschaubild)
 ├── models/             hier liegen die Gewichte (nicht im Repo)
+├── vendor/             Code von auto_avsr und multivsr für den Betrieb auf dem eigenen PC (nicht im Repo)
 ├── space/              Dockerfile + README für den Hugging Face Space (ein Container)
-├── scripts/            download-weights.sh / .ps1 · deploy_space.py
+├── scripts/            setup-local.ps1 · start-online.ps1 · download-weights.sh / .ps1 · deploy_space.py
+├── online-starten.cmd  Doppelklick: auf dem eigenen PC starten und per Tunnel online stellen
 ├── .github/workflows/  CI (Tests, Build) · Deploy auf Hugging Face
 ├── docker-compose.yml
 └── docker-compose.gpu.yml
@@ -87,13 +89,35 @@ Danach können `model.pth` und `feature_extractor.pth` gelöscht werden. Ohne `m
 
 > **Lizenzen – bitte vor öffentlichem Einsatz lesen.** Der Code von Auto-AVSR steht unter Apache 2.0; für die vortrainierten Gewichte gelten laut Projekt eigene Bedingungen aus den Trainingsdatensätzen (u. a. LRS3, nur nicht-kommerziell). Das MultiVSR-Repository nennt **keine Lizenz**; Code und Gewichte sind als Forschungsergebnis veröffentlicht. LipReader lädt beides nur herunter und verteilt es nicht weiter – für einen kommerziellen oder großen öffentlichen Einsatz vorher die Rechteinhaber fragen.
 
-## Online stellen: Hugging Face Space (kostenlos)
+## Online stellen vom eigenen Windows-PC (kostenlos)
 
-Der Code liegt auf GitHub, laufen tut die Seite als [Docker Space](https://huggingface.co/docs/hub/spaces-sdks-docker) auf Hugging Face: ein Container mit Frontend und Backend, HTTPS inklusive, kostenlose CPU (2 Kerne, 16 GB RAM). Die Modellgewichte (Englisch und Deutsch) lädt der Space beim Build selbst, prüft sie per SHA256 und verschlankt MultiVSR – sie liegen weder im GitHub- noch im Space-Repo.
+LipReader läuft auf deinem Rechner – mit NVIDIA-Grafikkarte deutlich schneller als jede kostenlose Cloud – und ein [Cloudflare Quick Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/) macht es unter einer `https://….trycloudflare.com`-Adresse erreichbar, auch vom Handy aus. Kein Konto, keine Portfreigabe im Router.
+
+Voraussetzungen: Windows 10/11, [uv](https://docs.astral.sh/uv/) (`winget install --id astral-sh.uv`), Node.js (`winget install --id OpenJS.NodeJS.LTS`), git und cloudflared (`winget install --id Cloudflare.cloudflared`).
+
+**Doppelklick auf `online-starten.cmd`.** Beim ersten Mal richtet `scripts\setup-local.ps1` alles ein (Modell-Code nach `vendor\`, Gewichte nach `models\`, Python-Umgebung `backend\.venv` mit PyTorch für CUDA oder CPU, Frontend-Build) – das dauert je nach Leitung 10–30 Minuten. Danach startet `scripts\start-online.ps1` den Server, lädt die Modelle, öffnet den Tunnel und zeigt die Adresse an (sie liegt auch in der Zwischenablage).
+
+```powershell
+.\scripts\start-online.ps1          # wie der Doppelklick
+.\scripts\start-online.ps1 -Local   # ohne Tunnel, nur http://localhost:8000
+.\scripts\setup-local.ps1 -Cpu      # PyTorch ohne Grafikkarte einrichten
+```
+
+Gut zu wissen:
+
+- Die Adresse gilt nur, solange das Fenster offen ist; bei jedem Start gibt es eine neue. Eine feste Adresse geht mit einem kostenlosen Cloudflare-Konto und eigener Domain (*Named Tunnel*).
+- Wer die Adresse kennt, kann LipReader benutzen – gerechnet wird auf deinem PC. Der Server hört nur auf `127.0.0.1`, im Heimnetz ist er also nicht direkt offen.
+- Uploads im Datei-Modus sind auf 100 MB begrenzt (Grenze von Cloudflare). Logs liegen in `logs\`.
+
+## Online stellen: Hugging Face Space (PRO-Abo nötig)
+
+> **Hinweis:** Hugging Face verlangt für Docker-Spaces inzwischen ein PRO-Abo; ohne Abo bricht `deploy_space.py` mit *402 Payment Required* ab. Kostenlos sind nur noch statische Spaces, die für LipReader nicht reichen.
+
+Der Code liegt auf GitHub, laufen tut die Seite als [Docker Space](https://huggingface.co/docs/hub/spaces-sdks-docker) auf Hugging Face: ein Container mit Frontend und Backend, HTTPS inklusive, CPU mit 2 Kernen und 16 GB RAM. Die Modellgewichte (Englisch und Deutsch) lädt der Space beim Build selbst, prüft sie per SHA256 und verschlankt MultiVSR – sie liegen weder im GitHub- noch im Space-Repo.
 
 Einmalig:
 
-1. Konto auf [huggingface.co](https://huggingface.co/join) anlegen und unter *Settings → Access Tokens* einen Token mit **Write**-Recht erstellen.
+1. Konto auf [huggingface.co](https://huggingface.co/join) anlegen, [PRO](https://huggingface.co/pro) abschließen und unter *Settings → Access Tokens* einen Token mit **Write**-Recht erstellen.
 2. Lokal anmelden (der Token wird nur lokal gespeichert):
    ```sh
    uvx --from huggingface_hub hf auth login
@@ -106,7 +130,7 @@ Einmalig:
 
 Automatisch bei jedem Push auf `main` (`.github/workflows/deploy-space.yml`): den Token als Repository-Secret hinterlegen – `gh secret set HF_TOKEN` fragt ihn verdeckt ab.
 
-Gut zu wissen: Kostenlose Spaces schlafen nach rund 48 Stunden ohne Besuch ein und brauchen beim nächsten Aufruf ein bis zwei Minuten zum Aufwachen. Auf der CPU dauert ein Satz einige Sekunden (Deutsch etwas länger als Englisch); mit GPU-Hardware (kostenpflichtig, in den Space-Einstellungen) wird der Live-Modus flüssig. Upload-Grenzen im Space: 100 MB, 5 Minuten. Die Kamera funktioniert am zuverlässigsten direkt unter der `*.hf.space`-Adresse.
+Gut zu wissen: Spaces auf der Basis-CPU schlafen nach rund 48 Stunden ohne Besuch ein und brauchen beim nächsten Aufruf ein bis zwei Minuten zum Aufwachen. Auf der CPU dauert ein Satz einige Sekunden (Deutsch etwas länger als Englisch); mit GPU-Hardware (kostenpflichtig, in den Space-Einstellungen) wird der Live-Modus flüssig. Upload-Grenzen im Space: 100 MB, 5 Minuten. Die Kamera funktioniert am zuverlässigsten direkt unter der `*.hf.space`-Adresse.
 
 ## Deployment mit Docker (eigener Server)
 
