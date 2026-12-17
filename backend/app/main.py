@@ -1,9 +1,11 @@
 """LipReader-Backend: FastAPI + Auto-AVSR.
 
 Endpunkte
-  GET  /api/health            Modellstatus
-  WS   /ws/transcribe         Mund-Segmente (binär, siehe protocol.py) → Text
-  POST /api/transcribe-video  Video im Request-Body → NDJSON-Fortschritt + Text
+  GET  /api/health                       Modell- und Sprachstatus
+  WS   /ws/transcribe?ui=de|en           Segmente (binär, siehe protocol.py) → Text
+  POST /api/transcribe-video?lang=…&ui=…  Video im Request-Body → NDJSON-Fortschritt + Text
+
+Sprachen: en (Auto-AVSR), de (MultiVSR), auto (MultiVSR erkennt en/de) – siehe recognizer.py.
 
 Videos und Frames liegen nur im Arbeitsspeicher und werden nie gespeichert.
 """
@@ -21,16 +23,18 @@ from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .config import load_settings
-from .engine import EngineNotReady, VSREngine
+from .engine import EngineNotReady
+from .messages import TEXTS, tr, ui_lang
 from .pipeline import Cancelled, run_file_pipeline
 from .protocol import ProtocolError, parse_segment
+from .recognizer import Recognizer
 from .video import VideoError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("lipreader")
 
 settings = load_settings()
-engine = VSREngine(settings)
+recognizer = Recognizer(settings)
 file_jobs = threading.BoundedSemaphore(2)
 WS_QUEUE = 6
 
@@ -38,7 +42,7 @@ WS_QUEUE = 6
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     # Laden im Hintergrund – /api/health antwortet sofort mit state=loading
-    threading.Thread(target=engine.load, name="model-loader", daemon=True).start()
+    threading.Thread(target=recognizer.load, name="model-loader", daemon=True).start()
     yield
 
 
@@ -49,10 +53,15 @@ app = FastAPI(title="LipReader", lifespan=lifespan, docs_url=None, redoc_url=Non
 async def health() -> dict:
     return {
         "status": "ok",
-        "model": engine.status(),
+        "model": recognizer.status(),
         "max_upload_mb": settings.max_upload_mb,
         "max_video_seconds": settings.max_video_seconds,
     }
+
+
+def _not_ready_text(exc: Exception, ui: str) -> str:
+    key = str(exc)
+    return tr(ui, key) if key in TEXTS["de"] else key
 
 
 # ---------------------------------------------------------------- WebSocket
@@ -74,6 +83,7 @@ async def ws_transcribe(ws: WebSocket) -> None:
         await ws.close(code=1008)
         return
     await ws.accept()
+    ui = ui_lang(ws.query_params.get("ui"))
     send_lock = asyncio.Lock()
 
     async def send(payload: dict) -> None:
@@ -84,54 +94,55 @@ async def ws_transcribe(ws: WebSocket) -> None:
 
     async def worker() -> None:
         while True:
-            seg_id, frames = await queue.get()
+            seg = await queue.get()
             try:
-                await send({"type": "processing", "id": seg_id})
-                result = await asyncio.to_thread(engine.transcribe, frames)
+                await send({"type": "processing", "id": seg.seg_id})
+                result = await asyncio.to_thread(recognizer.transcribe, seg.clip, seg.lang)
                 await send(
                     {
                         "type": "result",
-                        "id": seg_id,
+                        "id": seg.seg_id,
                         "text": result.text,
                         "raw": result.raw,
+                        "lang": result.lang,
                         "frames": result.frames,
                         "ms": result.inference_ms,
                     }
                 )
             except EngineNotReady as exc:
-                await send({"type": "error", "id": seg_id, "code": "model", "message": str(exc)})
+                await send({"type": "error", "id": seg.seg_id, "code": "model", "message": _not_ready_text(exc, ui)})
             except (WebSocketDisconnect, RuntimeError):
                 return
             except Exception:  # noqa: BLE001
-                log.exception("Live-Segment %s fehlgeschlagen", seg_id)
-                await send({"type": "error", "id": seg_id, "code": "internal", "message": "Interner Fehler bei der Erkennung"})
+                log.exception("Live-Segment %s fehlgeschlagen", seg.seg_id)
+                await send({"type": "error", "id": seg.seg_id, "code": "internal", "message": tr(ui, "internal_live")})
             finally:
-                del frames
+                del seg
 
     task = asyncio.create_task(worker())
     try:
-        await send({"type": "hello", "model": engine.status()})
+        await send({"type": "hello", "model": recognizer.status()})
         while True:
             msg = await ws.receive()
             if msg["type"] == "websocket.disconnect":
                 break
             if msg.get("bytes") is not None:
                 try:
-                    seg_id, frames = parse_segment(msg["bytes"])
+                    seg = parse_segment(msg["bytes"])
                 except ProtocolError as exc:
-                    await send({"type": "error", "id": None, "code": "protocol", "message": str(exc)})
+                    await send({"type": "error", "id": None, "code": "protocol", "message": exc.text(ui)})
                     continue
                 if queue.full():
-                    await send({"type": "error", "id": seg_id, "code": "busy", "message": "Server ist ausgelastet – Segment verworfen"})
+                    await send({"type": "error", "id": seg.seg_id, "code": "busy", "message": tr(ui, "busy")})
                     continue
-                queue.put_nowait((seg_id, frames))
+                queue.put_nowait(seg)
             elif msg.get("text"):
                 try:
                     data = json.loads(msg["text"])
                 except ValueError:
                     continue
                 if data.get("type") == "ping":
-                    await send({"type": "pong", "model": engine.status()})
+                    await send({"type": "pong", "model": recognizer.status()})
     except WebSocketDisconnect:
         pass
     finally:
@@ -144,14 +155,18 @@ async def transcribe_video(
     request: Request,
     sensitivity: float = Query(5, ge=1, le=10),
     mode: str = Query("activity", pattern="^(activity|full)$"),
+    lang: str = Query("en", pattern="^(en|de|auto)$"),
+    ui: str = Query("de"),
 ):
-    if engine.state != "ready":
-        return JSONResponse({"detail": engine.error or "Modell wird noch geladen"}, status_code=503)
+    ui = ui_lang(ui)
+    if not recognizer.available()[lang]:
+        key = "model_loading" if recognizer.loading else "model_missing"
+        return JSONResponse({"detail": tr(ui, key)}, status_code=503)
 
     limit = settings.max_upload_mb * 1024 * 1024
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > limit:
-        return JSONResponse({"detail": f"Datei ist größer als {settings.max_upload_mb} MB"}, status_code=413)
+        return JSONResponse({"detail": tr(ui, "too_large", mb=settings.max_upload_mb)}, status_code=413)
 
     # Body direkt in den RAM lesen – kein multipart, also auch kein Spool auf die Platte
     data = bytearray()
@@ -159,15 +174,17 @@ async def transcribe_video(
         data.extend(chunk)
         if len(data) > limit:
             data.clear()
-            return JSONResponse({"detail": f"Datei ist größer als {settings.max_upload_mb} MB"}, status_code=413)
+            return JSONResponse({"detail": tr(ui, "too_large", mb=settings.max_upload_mb)}, status_code=413)
     if not data:
-        return JSONResponse({"detail": "Leerer Upload"}, status_code=400)
+        return JSONResponse({"detail": tr(ui, "empty_upload")}, status_code=400)
 
     loop = asyncio.get_running_loop()
     events: asyncio.Queue = asyncio.Queue()
     cancelled = threading.Event()
 
     def emit(event: dict | None) -> None:
+        if event and event.get("type") == "warning" and "message" not in event:
+            event["message"] = tr(ui, "warn_" + event["code"])
         loop.call_soon_threadsafe(events.put_nowait, event)
 
     def work() -> None:
@@ -176,16 +193,18 @@ async def transcribe_video(
                 emit({"type": "stage", "stage": "queued"})
                 file_jobs.acquire()
             try:
-                run_file_pipeline(data, engine, settings, emit, cancelled.is_set, sensitivity, mode)
+                run_file_pipeline(data, recognizer, settings, emit, cancelled.is_set, sensitivity, mode, lang)
             finally:
                 file_jobs.release()
         except Cancelled:
             log.info("Datei-Job abgebrochen")
-        except (VideoError, EngineNotReady) as exc:
-            emit({"type": "error", "message": str(exc)})
+        except VideoError as exc:
+            emit({"type": "error", "message": exc.text(ui)})
+        except EngineNotReady as exc:
+            emit({"type": "error", "message": _not_ready_text(exc, ui)})
         except Exception:  # noqa: BLE001
             log.exception("Datei-Job fehlgeschlagen")
-            emit({"type": "error", "message": "Interner Fehler bei der Verarbeitung"})
+            emit({"type": "error", "message": tr(ui, "internal_file")})
         finally:
             data.clear()
             emit(None)

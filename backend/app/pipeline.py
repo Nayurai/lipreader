@@ -1,4 +1,4 @@
-"""Datei-Modus: Video → Mund-Ausschnitte → Segmente → Text, mit Fortschrittsereignissen."""
+"""Datei-Modus: Video → Mund-/Gesichtsausschnitte → Segmente → Text, mit Fortschrittsereignissen."""
 
 from __future__ import annotations
 
@@ -6,13 +6,15 @@ import logging
 import time
 from collections.abc import Callable
 
+import cv2
 import numpy as np
 
 from .activity import FPS, detect_segments, full_segments
 from .config import Settings
-from .engine import VSREngine
-from .mouth import FaceTracker, crop_mouth, smooth_points
-from .video import VideoError, iter_detection_frames, iter_gray_frames, probe, rotate, sample_frames, strip_audio
+from .mouth import FaceTracker, crop_face, crop_mouth, smooth_points, smooth_series
+from .protocol import Clip
+from .recognizer import Recognizer
+from .video import VideoError, iter_detection_frames, iter_rgb_frames, probe, rotate, sample_frames, strip_audio
 
 log = logging.getLogger("lipreader.pipeline")
 
@@ -53,12 +55,13 @@ def _fill(track: list[np.ndarray | None], start: int, end: int) -> list[np.ndarr
 
 def run_file_pipeline(
     data: bytearray,
-    engine: VSREngine,
+    recognizer: Recognizer,
     settings: Settings,
     emit: Emit,
     is_cancelled: Callable[[], bool],
     sensitivity: float = 5,
     mode: str = "activity",
+    lang: str = "en",
 ) -> None:
     started = time.perf_counter()
 
@@ -73,7 +76,7 @@ def run_file_pipeline(
     info = probe(video_only, had_audio)
     if info.duration > settings.max_video_seconds:
         raise VideoError(
-            f"Video ist {info.duration / 60:.1f} min lang – erlaubt sind {settings.max_video_seconds / 60:.0f} min."
+            "video_too_long", minutes=f"{info.duration / 60:.1f}", limit=f"{settings.max_video_seconds / 60:.0f}"
         )
     check()
     rotation = detect_rotation(video_only, str(settings.face_model))
@@ -96,6 +99,7 @@ def run_file_pipeline(
     else:
         full = (info.width, info.height)
     points: list[np.ndarray | None] = []
+    regions: list[np.ndarray | None] = []
     features: list[np.ndarray | None] = []
     multi_frames = 0
     dark_frames = 0
@@ -103,6 +107,7 @@ def run_file_pipeline(
         for tick, rgb in iter_detection_frames(video_only, rotation):
             obs = tracker.observe(rgb, full, tick * 1000 // FPS)
             points.append(obs.points if obs else None)
+            regions.append(obs.region if obs else None)
             features.append(obs.features if obs else None)
             if obs and obs.faces > 1:
                 multi_frames += 1
@@ -116,12 +121,11 @@ def run_file_pipeline(
 
     face_frames = sum(p is not None for p in points)
     if face_frames == 0:
-        hint = " Das Video wirkt sehr dunkel." if dark_frames * 25 > total * 0.5 else ""
-        raise VideoError("In diesem Video wurde kein Gesicht gefunden." + hint)
+        raise VideoError("no_face_dark" if dark_frames * 25 > total * 0.5 else "no_face")
     if multi_frames > total * 0.1:
-        emit({"type": "warning", "code": "multiple_faces", "message": "Mehrere Gesichter erkannt – gelesen wird jeweils das größte."})
+        emit({"type": "warning", "code": "multiple_faces"})
     if dark_frames and dark_frames * 25 > total * 0.3:
-        emit({"type": "warning", "code": "too_dark", "message": "Das Video ist sehr dunkel – die Erkennung wird ungenauer."})
+        emit({"type": "warning", "code": "too_dark"})
 
     segments = detect_segments(features, sensitivity) if mode == "activity" else full_segments(features)
     emit(
@@ -132,29 +136,40 @@ def run_file_pipeline(
         }
     )
     if not segments:
-        emit({"type": "warning", "code": "no_speech", "message": "Keine Lippenbewegung erkannt. Tipp: 'Nur Sprechpassagen' ausschalten."})
+        emit({"type": "warning", "code": "no_speech"})
         emit({"type": "done", "segments": 0, "elapsed": round(time.perf_counter() - started, 1)})
         return
 
-    # 3) Pass 2: Mund ausschneiden und Segment für Segment lesen
-    smoothed = smooth_points(points)
-    filled = [_fill(smoothed, s.start, s.end) for s in segments]
+    # 3) Pass 2: Ausschnitte erzeugen und Segment für Segment lesen
+    tracks = recognizer.tracks(lang)
+    want_mouth, want_face = "mouth" in tracks, "face" in tracks
+    smoothed = smooth_points(points) if want_mouth else []
+    smoothed_regions = smooth_series(regions) if want_face else []
+    filled_mouth = [_fill(smoothed, s.start, s.end) if want_mouth else [] for s in segments]
+    filled_face = [_fill(smoothed_regions, s.start, s.end) if want_face else [] for s in segments]
+    usable = [m is not None and f is not None for m, f in zip(filled_mouth, filled_face)]
     seg_idx = 0
-    crops: list[np.ndarray] = []
+    mouths: list[np.ndarray] = []
+    faces: list[np.ndarray] = []
     emit({"type": "progress", "stage": "read", "done": 0, "total": len(segments)})
-    for tick, gray in iter_gray_frames(video_only, rotation):
-        while seg_idx < len(segments) and (tick >= segments[seg_idx].end or filled[seg_idx] is None):
+    for tick, rgb in iter_rgb_frames(video_only, rotation):
+        while seg_idx < len(segments) and (tick >= segments[seg_idx].end or not usable[seg_idx]):
             seg_idx += 1
-            crops = []
+            mouths, faces = [], []
         if seg_idx >= len(segments):
             break
         seg = segments[seg_idx]
         if tick < seg.start:
             continue
-        crops.append(crop_mouth(gray, filled[seg_idx][tick - seg.start]))
+        k = tick - seg.start
+        if want_mouth:
+            mouths.append(crop_mouth(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), filled_mouth[seg_idx][k]))
+        if want_face:
+            faces.append(crop_face(rgb, filled_face[seg_idx][k]))
         if tick == seg.end - 1:
             check()
-            result = engine.transcribe(np.stack(crops))
+            clip = Clip(np.stack(mouths) if mouths else None, np.stack(faces) if faces else None)
+            result = recognizer.transcribe(clip, lang)
             emit(
                 {
                     "type": "segment",
@@ -163,11 +178,12 @@ def run_file_pipeline(
                     "end": round(seg.end / FPS, 2),
                     "text": result.text,
                     "raw": result.raw,
+                    "lang": result.lang,
                     "ms": result.inference_ms,
                 }
             )
             emit({"type": "progress", "stage": "read", "done": seg_idx + 1, "total": len(segments)})
             seg_idx += 1
-            crops = []
+            mouths, faces = [], []
     del video_only
     emit({"type": "done", "segments": len(segments), "elapsed": round(time.perf_counter() - started, 1)})

@@ -83,12 +83,13 @@ export function similarity(src: StablePoints, dst: StablePoints) {
   return { a, b, tx: dcx - (a * scx - b * scy), ty: dcy - (b * scx + a * scy) };
 }
 
-/** Position des Ausschnitts im Videobild (für das Overlay). */
+/** Position des gesendeten Ausschnitts im Videobild (für das Overlay). */
 export interface Roi {
   x: number; // obere linke Ecke in Videopixeln
   y: number;
-  size: number; // Kantenlänge in Videopixeln
-  angle: number; // Drehung in Radiant
+  w: number; // Breite und Höhe in Videopixeln
+  h: number;
+  angle: number; // Drehung in Radiant um die obere linke Ecke
 }
 
 export interface MouthCrop {
@@ -167,10 +168,12 @@ export class MouthCropper {
     const s2 = a * a + b * b;
     const ux = ox - tx;
     const uy = oy - ty;
+    const size = CROP / Math.sqrt(s2);
     const roi: Roi = {
       x: (a * ux + b * uy) / s2,
       y: (-b * ux + a * uy) / s2,
-      size: CROP / Math.sqrt(s2),
+      w: size,
+      h: size,
       angle: -Math.atan2(b, a),
     };
     return { gray, brightness: sum / gray.length, roi };

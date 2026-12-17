@@ -17,8 +17,8 @@ export function baseThreshold(sensitivity: number): number {
   return 0.03 * 1.25 ** (5 - s);
 }
 
-export interface Segment {
-  frames: Uint8Array[];
+export interface Segment<T> {
+  frames: T[];
   startedAt: Date;
   manual: boolean;
 }
@@ -29,19 +29,20 @@ export interface TickInfo {
   recording: boolean;
 }
 
-type Listener = {
+type Listener<T> = {
   onStart(manual: boolean): void;
-  onSegment(segment: Segment): void;
+  onSegment(segment: Segment<T>): void;
   onDiscard(): void;
 };
 
-interface Frame {
-  gray: Uint8Array;
+interface Frame<T> {
+  sample: T;
   motion: number;
   at: number; // Date.now()
 }
 
-export class SpeechSegmenter {
+/** T: was je Frame gesammelt wird (Mund- und/oder Gesichtsausschnitt). */
+export class SpeechSegmenter<T> {
   auto = true;
   sensitivity = 5;
 
@@ -49,18 +50,18 @@ export class SpeechSegmenter {
   private ema = 0;
   private noise = baseThreshold(5) / 4;
   private above = 0;
-  private preRoll: Frame[] = [];
-  private lastGray: Uint8Array | null = null;
+  private preRoll: Frame<T>[] = [];
+  private lastSample: T | null = null;
 
   private recording = false;
   private manual = false;
-  private frames: Frame[] = [];
+  private frames: Frame<T>[] = [];
   private lastMotionIdx = 0;
   private activeCount = 0;
   private still = 0;
   private gap = 0;
 
-  constructor(private readonly listener: Listener) {}
+  constructor(private readonly listener: Listener<T>) {}
 
   get isRecording(): boolean {
     return this.recording;
@@ -89,11 +90,11 @@ export class SpeechSegmenter {
     this.prevFeatures = null;
     this.ema = 0;
     this.above = 0;
-    this.lastGray = null;
+    this.lastSample = null;
   }
 
-  /** Ein Frame im 25-fps-Raster. gray/features sind null, wenn kein Gesicht erkannt wurde. */
-  push(gray: Uint8Array | null, features: Float32Array | null): TickInfo {
+  /** Ein Frame im 25-fps-Raster. sample/features sind null, wenn kein Gesicht erkannt wurde. */
+  push(sample: T | null, features: Float32Array | null): TickInfo {
     const baseOn = baseThreshold(this.sensitivity);
     const on = Math.max(baseOn, this.noise * 2.5);
     const off = on * 0.55;
@@ -110,13 +111,13 @@ export class SpeechSegmenter {
     this.prevFeatures = features;
     const motion = this.ema;
 
-    if (gray) this.lastGray = gray;
-    const frameGray = gray ?? this.lastGray;
+    if (sample) this.lastSample = sample;
+    const frameSample = sample ?? this.lastSample;
 
     if (!this.recording) {
       if (features) this.noise = Math.min(0.97 * this.noise + 0.03 * motion, baseOn);
-      if (frameGray) {
-        this.preRoll.push({ gray: frameGray, motion, at: Date.now() });
+      if (frameSample) {
+        this.preRoll.push({ sample: frameSample, motion, at: Date.now() });
         if (this.preRoll.length > PRE_ROLL + START_FRAMES) this.preRoll.shift();
       }
       this.above = features && motion > on ? this.above + 1 : 0;
@@ -127,17 +128,17 @@ export class SpeechSegmenter {
     }
 
     // --- Segment läuft
-    if (!gray || !frameGray) {
+    if (!sample || !frameSample) {
       this.gap++;
       if (this.gap > MAX_FACE_GAP) {
         this.finish(false);
         return { motion, threshold: on, recording: false };
       }
       // kurze Aussetzer: letztes Bild wiederholen, damit das 25-fps-Timing stimmt
-      if (frameGray) this.frames.push({ gray: frameGray, motion: 0, at: Date.now() });
+      if (frameSample) this.frames.push({ sample: frameSample, motion: 0, at: Date.now() });
     } else {
       this.gap = 0;
-      this.frames.push({ gray, motion, at: Date.now() });
+      this.frames.push({ sample, motion, at: Date.now() });
       if (motion > off) {
         this.still = 0;
         this.lastMotionIdx = this.frames.length - 1;
@@ -155,7 +156,7 @@ export class SpeechSegmenter {
     return { motion, threshold: on, recording: this.recording };
   }
 
-  private begin(manual: boolean, preRoll: Frame[]): void {
+  private begin(manual: boolean, preRoll: Frame<T>[]): void {
     this.recording = true;
     this.manual = manual;
     this.frames = preRoll.slice();
@@ -179,7 +180,7 @@ export class SpeechSegmenter {
     this.frames = [];
     this.still = 0;
     if (valid && frames.length > 0) {
-      this.listener.onSegment({ frames: frames.map((f) => f.gray), startedAt: new Date(frames[0].at), manual });
+      this.listener.onSegment({ frames: frames.map((f) => f.sample), startedAt: new Date(frames[0].at), manual });
     } else {
       this.listener.onDiscard();
     }
@@ -193,7 +194,7 @@ export class SpeechSegmenter {
     }
     const head = this.frames.slice(0, cut);
     const tail = this.frames.slice(cut);
-    this.listener.onSegment({ frames: head.map((f) => f.gray), startedAt: new Date(head[0].at), manual: this.manual });
+    this.listener.onSegment({ frames: head.map((f) => f.sample), startedAt: new Date(head[0].at), manual: this.manual });
     this.frames = tail;
     this.lastMotionIdx = Math.max(0, this.lastMotionIdx - cut);
     this.activeCount = MIN_ACTIVE;

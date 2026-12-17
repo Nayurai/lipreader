@@ -1,13 +1,14 @@
 # LipReader
 
-Web-App, die über die Webcam dein Gesicht erkennt, die Lippenbewegungen abliest und das Gesprochene als Text anzeigt – **nur aus dem Bild, ohne Audio**. Erkannt wird Englisch mit dem vortrainierten [Auto-AVSR](https://github.com/mpc001/auto_avsr)-Modell (LRS3).
+Web-App, die über die Webcam dein Gesicht erkennt, die Lippenbewegungen abliest und das Gesprochene als Text anzeigt – **nur aus dem Bild, ohne Audio**. Erkannt werden **Englisch** mit dem vortrainierten [Auto-AVSR](https://github.com/mpc001/auto_avsr)-Modell (LRS3) und **Deutsch** mit [MultiVSR](https://github.com/Sindhu-Hegde/multivsr) (VGG, Universität Oxford). Die Oberfläche gibt es auf Deutsch und Englisch.
 
 > **Einwilligung:** Filme nur dein eigenes Gesicht oder Personen, die ausdrücklich zugestimmt haben.
 
 ## Funktionen
 
 - **Live-Modus:** Kamerabild mit Gesichts-Box und markierter Mundregion, Status *Bereit / Liest ab / Verarbeitet*. Segmente starten automatisch, sobald sich der Mund bewegt, und enden nach 1 s Stillstand; zusätzlich gibt es einen Start/Stopp-Button.
-- **Transkript:** erkannte Sätze mit Zeitstempel, neuester oben, Kopieren und Download als `.txt`.
+- **Sprachen:** Auswahl *Englisch*, *Deutsch* oder *Erkennen (EN/DE)* – bei *Erkennen* bestimmt MultiVSR die Sprache und Englisch geht dann an das genauere Auto-AVSR. Die Oberfläche lässt sich oben rechts zwischen DE und EN umschalten (Start: Sprache des Browsers).
+- **Transkript:** erkannte Sätze mit Zeitstempel und Sprach-Kennung, neuester oben, Kopieren und Download als `.txt`.
 - **Datei-Modus:** MP4 hochladen und komplett transkribieren, mit Fortschrittsanzeige (Upload → Gesicht verfolgen → Lippen lesen).
 - **Fehlerzustände:** Kamera verweigert/fehlt/belegt, kein Gesicht, mehrere Gesichter (das größte wird genommen), zu dunkel, Server nicht erreichbar, Modell fehlt.
 
@@ -16,7 +17,8 @@ Web-App, die über die Webcam dein Gesicht erkennt, die Lippenbewegungen abliest
 | Was | Wie |
 | --- | --- |
 | Mikrofon | wird nie angefragt (`getUserMedia({ audio: false })`, `Permissions-Policy: microphone=()`) |
-| Live-Bild | Gesichtserkennung läuft im Browser; an den Server gehen nur **96 × 96 px Mund-Ausschnitte in Graustufen** |
+| Live-Bild, Englisch | Gesichtserkennung läuft im Browser; an den Server gehen nur **96 × 96 px Mund-Ausschnitte in Graustufen** |
+| Live-Bild, Deutsch / Erkennen | MultiVSR braucht mehr vom Gesicht: an den Server geht das **untere Gesicht, 96 × 96 px in Farbe** (JPEG). Alles oberhalb der Linie zwischen Unterlid und Nase – Augen, Stirn, Haare – malt der Browser vorher grau. Die Vorschau „An Server“ zeigt genau dieses Bild |
 | Datei-Upload | Server packt zuerst nur den Videostream um und verwirft die Tonspur, bevor irgendetwas dekodiert wird |
 | Speicherung | keine: Upload wird direkt in den RAM gelesen (kein multipart-Spooling), Container läuft `read_only` mit `/tmp` als tmpfs |
 | Drittanbieter | keine: MediaPipe-WASM und Gesichtsmodell werden von der eigenen Domain ausgeliefert |
@@ -27,27 +29,27 @@ Web-App, die über die Webcam dein Gesicht erkennt, die Lippenbewegungen abliest
 Browser (Vite + TypeScript)                              Server (FastAPI + PyTorch)
 ┌──────────────────────────────────────────┐             ┌─────────────────────────────────────┐
 │ getUserMedia (nur Video)                 │             │ /ws/transcribe                      │
-│ MediaPipe FaceLandmarker (WASM/GPU)      │   Segment   │   Binärformat → (T,96,96) uint8     │
-│ Ausrichtung + 96×96-Crop (OffscreenCanvas│ ──────────► │   CenterCrop 88, Normalize          │
-│   Graustufen, 25 fps)                    │  WebSocket  │   Auto-AVSR Conformer + Beam Search │
-│ Sprachaktivität: Bewegung → Segment      │ ◄────────── │   → Text                            │
-│ Overlay per requestAnimationFrame        │    JSON     │                                     │
+│ MediaPipe FaceLandmarker (WASM/GPU)      │   Segment   │   LRV2 → Mund (T,96,96) grau        │
+│ 25 fps: Mund grau (EN) und/oder unteres  │ ──────────► │        und/oder Gesicht (T,96,96,3) │
+│   Gesicht farbig, oben grau (DE)         │  WebSocket  │   en → Auto-AVSR (Conformer)        │
+│ Sprachaktivität: Bewegung → Segment      │ ◄────────── │   de → MultiVSR (VTP + Transformer) │
+│ JPEG im Web Worker, Overlay per rAF      │    JSON     │   auto → Sprache erkennen, routen   │
 └──────────────────────────────────────────┘             │ /api/transcribe-video               │
                                                          │   Ton entfernen → 25 fps → Gesicht  │
-            Caddy (HTTPS, Reverse Proxy)                 │   → Crop → Segmente → Text (NDJSON) │
+            Caddy (HTTPS, Reverse Proxy)                 │   → Crops → Segmente → Text (NDJSON)│
                                                          └─────────────────────────────────────┘
 ```
 
-Der Mund-Ausschnitt entspricht der Vorverarbeitung von Auto-AVSR: Ähnlichkeitstransformation von rechtem Auge, linkem Auge, Nasenunterkante und Mundmitte auf das mittlere Gesicht (`20words_mean_face.npy`, 256 × 256), dann 96 × 96 px um die Mundmitte. Browser (`frontend/src/lib/mouth.ts`) und Server (`backend/app/mouth.py`) nutzen dieselben Konstanten.
+Der Mund-Ausschnitt entspricht der Vorverarbeitung von Auto-AVSR: Ähnlichkeitstransformation von rechtem Auge, linkem Auge, Nasenunterkante und Mundmitte auf das mittlere Gesicht (`20words_mean_face.npy`, 256 × 256), dann 96 × 96 px um die Mundmitte. Der Gesichts-Ausschnitt für MultiVSR ist ein Quadrat von 2,34 × der halben Gesichtsbreite, leicht nach oben versetzt – so wie die Trainingsdaten nach Skalierung auf 160 px und Mitten-Crop auf 96 px aussehen. Browser (`frontend/src/lib/mouth.ts`, `face.ts`) und Server (`backend/app/mouth.py`) nutzen dieselben Konstanten.
 
 ```
 LipReader/
 ├── backend/            FastAPI-App, Dockerfile, Tests
-│   └── app/            engine (Modell) · mouth (Crop) · activity (Segmente) · video (RAM-Dekodierung) · pipeline · protocol · main
+│   └── app/            recognizer (Sprach-Routing) · engine (Auto-AVSR) · multivsr · mouth (Crops) · activity · video · pipeline · protocol · messages (DE/EN) · main
 ├── frontend/           Vite-App, Caddyfile, Dockerfile
-│   ├── src/            main · live · file · lib/ (camera, landmarker, mouth, segmenter, socket, overlay, transcript, upload)
+│   ├── src/            main · i18n · live · file · lib/ (camera, landmarker, mouth, face, segmenter, socket, jpeg.worker, overlay, transcript, upload)
 │   └── scripts/        prepare-assets (MediaPipe lokal) · make-og-image (Vorschaubild)
-├── models/             hier liegt der Checkpoint (nicht im Repo)
+├── models/             hier liegen die Gewichte (nicht im Repo)
 ├── space/              Dockerfile + README für den Hugging Face Space (ein Container)
 ├── scripts/            download-weights.sh / .ps1 · deploy_space.py
 ├── .github/workflows/  CI (Tests, Build) · Deploy auf Hugging Face
@@ -57,15 +59,12 @@ LipReader/
 
 ## Modellgewichte herunterladen
 
-Die Checkpoints liegen im [Model Zoo von Auto-AVSR](https://github.com/mpc001/auto_avsr#model-zoo) auf Google Drive. Für LipReader braucht es einen **VSR**-Checkpoint (visual speech recognition):
+| Sprache | Datei(en) | Quelle | Größe | Genauigkeit |
+| --- | --- | --- | --- | --- |
+| Englisch | `models/vsr_trlrs2lrs3vox2avsp_base.pth` | [Auto-AVSR Model Zoo](https://github.com/mpc001/auto_avsr#model-zoo) (Google Drive) bzw. [gepinnter Spiegel auf Hugging Face](https://huggingface.co/PLB/vsr_trlrs2lrs3vox2avsp_base) | 1,0 GB | WER 20,3 % auf LRS3 |
+| Deutsch | `models/multivsr/model.pth` + `feature_extractor.pth` | [MultiVSR](https://github.com/Sindhu-Hegde/multivsr) / [VTP](https://www.robots.ox.ac.uk/~vgg/research/vtp-for-lip-reading/) (Universität Oxford) | 3,4 + 1,1 GB | WER 40,4 % (Deutsch, MultiVSR-Testset) |
 
-| Datei | Trainingsdaten | WER auf LRS3 | MD5 beginnt mit |
-| --- | --- | --- | --- |
-| `vsr_trlrs2lrs3vox2avsp_base.pth` (Standard) | 3291 h | 20,3 % | `49f77` |
-| `vsr_trlrs3vox2_base.pth` | 1759 h | 24,6 % | `774a6` |
-| `vsr_trlrs3_base.pth` | 438 h | 36,0 % | `c00a7` |
-
-Automatisch (installiert bei Bedarf [`gdown`](https://github.com/wkentaro/gdown) und prüft die MD5):
+Automatisch (lädt per HTTPS und prüft die SHA256; `en` oder `de` lädt nur eine Sprache):
 
 ```sh
 ./scripts/download-weights.sh
@@ -75,13 +74,22 @@ Automatisch (installiert bei Bedarf [`gdown`](https://github.com/wkentaro/gdown)
 .\scripts\download-weights.ps1
 ```
 
-Oder manuell über den Link im Model Zoo herunterladen und nach `models/` legen. Bei einer anderen Datei `LIPREADER_CHECKPOINT_FILE` in `.env` anpassen.
+Google Drive sperrt den Auto-AVSR-Checkpoint oft („Too many users have viewed or downloaded this file recently“). Die Skripte nehmen deshalb zuerst einen Spiegel auf Hugging Face, der auf einen Commit festgelegt ist und dessen Datei mit dem Original übereinstimmt (MD5 beginnt mit `49f77` wie im Model Zoo); Google Drive ist nur der Ersatzweg.
 
-> Der Code von Auto-AVSR steht unter Apache 2.0. Für die vortrainierten Gewichte gelten laut Projekt eigene Bedingungen, die sich aus den Trainingsdatensätzen (u. a. LRS3) ableiten – vor einem öffentlichen oder kommerziellen Einsatz prüfen.
+**Verschlanken (empfohlen):** Die MultiVSR-Dateien enthalten Optimizer-Zustände und ein komplettes Trainingsmodell. Für die Erkennung reichen 0,6 GB:
+
+```sh
+docker compose run --rm -v ./models:/w backend python -m app.slim_multivsr \
+  --model /w/multivsr/model.pth --features /w/multivsr/feature_extractor.pth --out /w/multivsr/multivsr_slim.pth
+```
+
+Danach können `model.pth` und `feature_extractor.pth` gelöscht werden. Ohne `multivsr_slim.pth` nimmt das Backend automatisch die Originale.
+
+> **Lizenzen – bitte vor öffentlichem Einsatz lesen.** Der Code von Auto-AVSR steht unter Apache 2.0; für die vortrainierten Gewichte gelten laut Projekt eigene Bedingungen aus den Trainingsdatensätzen (u. a. LRS3, nur nicht-kommerziell). Das MultiVSR-Repository nennt **keine Lizenz**; Code und Gewichte sind als Forschungsergebnis veröffentlicht. LipReader lädt beides nur herunter und verteilt es nicht weiter – für einen kommerziellen oder großen öffentlichen Einsatz vorher die Rechteinhaber fragen.
 
 ## Online stellen: Hugging Face Space (kostenlos)
 
-Der Code liegt auf GitHub, laufen tut die Seite als [Docker Space](https://huggingface.co/docs/hub/spaces-sdks-docker) auf Hugging Face: ein Container mit Frontend und Backend, HTTPS inklusive, kostenlose CPU (2 Kerne, 16 GB RAM). Die Modellgewichte lädt der Space beim Build selbst aus dem Auto-AVSR Model Zoo – sie liegen weder im GitHub- noch im Space-Repo.
+Der Code liegt auf GitHub, laufen tut die Seite als [Docker Space](https://huggingface.co/docs/hub/spaces-sdks-docker) auf Hugging Face: ein Container mit Frontend und Backend, HTTPS inklusive, kostenlose CPU (2 Kerne, 16 GB RAM). Die Modellgewichte (Englisch und Deutsch) lädt der Space beim Build selbst, prüft sie per SHA256 und verschlankt MultiVSR – sie liegen weder im GitHub- noch im Space-Repo.
 
 Einmalig:
 
@@ -94,15 +102,15 @@ Einmalig:
    ```sh
    uv run --with "huggingface_hub>=0.34" python scripts/deploy_space.py
    ```
-   Der Build dauert beim ersten Mal 10–20 Minuten; danach ist die Seite unter `https://<nutzer>-lipreader.hf.space` erreichbar.
+   Der Build dauert beim ersten Mal 15–30 Minuten (rund 5,5 GB Gewichte); danach ist die Seite unter `https://<nutzer>-lipreader.hf.space` erreichbar.
 
 Automatisch bei jedem Push auf `main` (`.github/workflows/deploy-space.yml`): den Token als Repository-Secret hinterlegen – `gh secret set HF_TOKEN` fragt ihn verdeckt ab.
 
-Gut zu wissen: Kostenlose Spaces schlafen nach rund 48 Stunden ohne Besuch ein und brauchen beim nächsten Aufruf ein bis zwei Minuten zum Aufwachen. Auf der CPU dauert ein Satz einige Sekunden; mit GPU-Hardware (kostenpflichtig, in den Space-Einstellungen) wird der Live-Modus flüssig. Upload-Grenzen im Space: 100 MB, 5 Minuten. Die Kamera funktioniert am zuverlässigsten direkt unter der `*.hf.space`-Adresse.
+Gut zu wissen: Kostenlose Spaces schlafen nach rund 48 Stunden ohne Besuch ein und brauchen beim nächsten Aufruf ein bis zwei Minuten zum Aufwachen. Auf der CPU dauert ein Satz einige Sekunden (Deutsch etwas länger als Englisch); mit GPU-Hardware (kostenpflichtig, in den Space-Einstellungen) wird der Live-Modus flüssig. Upload-Grenzen im Space: 100 MB, 5 Minuten. Die Kamera funktioniert am zuverlässigsten direkt unter der `*.hf.space`-Adresse.
 
 ## Deployment mit Docker (eigener Server)
 
-Voraussetzung: Docker mit Compose v2, Checkpoint in `models/`.
+Voraussetzung: Docker mit Compose v2, Gewichte in `models/` (siehe oben). Fehlt eine Sprache, läuft die andere trotzdem; die fehlende ist in der Auswahl ausgegraut.
 
 ```sh
 cp .env.example .env          # SITE_ADDRESS setzen
@@ -127,7 +135,7 @@ Logs und Neustart:
 
 ```sh
 docker compose logs -f backend
-docker compose restart backend      # z. B. nach Austausch des Checkpoints
+docker compose restart backend      # z. B. nach Austausch der Gewichte
 ```
 
 ## Lokale Entwicklung
@@ -136,14 +144,18 @@ docker compose restart backend      # z. B. nach Austausch des Checkpoints
 
 ```sh
 git clone https://github.com/mpc001/auto_avsr ../auto_avsr
+git clone https://github.com/Sindhu-Hegde/multivsr ../multivsr
 cd backend
 python -m venv .venv && . .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install torch==2.4.1 torchvision==0.19.1 torchaudio==2.4.1 --index-url https://download.pytorch.org/whl/cpu
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints.txt   # constraints: torch nicht aktualisieren
 curl -L -o ../models/face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
 
 export LIPREADER_AUTO_AVSR_DIR=../../auto_avsr
+export LIPREADER_MULTIVSR_DIR=../../multivsr
 export LIPREADER_CHECKPOINT=../models/vsr_trlrs2lrs3vox2avsp_base.pth
+export LIPREADER_MULTIVSR_MODEL=../models/multivsr/multivsr_slim.pth   # oder model.pth
+export LIPREADER_MULTIVSR_FEATURES=../models/multivsr/feature_extractor.pth
 export LIPREADER_FACE_MODEL=../models/face_landmarker.task
 uvicorn app.main:app --reload --port 8000
 ```
@@ -160,12 +172,13 @@ npm run dev        # http://localhost:5173, leitet /api und /ws an localhost:800
 
 `npm run dev`/`npm run build` kopieren vorher die MediaPipe-WASM-Dateien nach `public/mediapipe/` und laden `face_landmarker.task` nach `public/models/`. Auf `localhost` funktioniert die Kamera auch ohne HTTPS.
 
-**Tests** (laufen mit zufälligen Gewichten, prüfen Ausrichtung, Protokoll, Segmentierung, Ton-Entfernung, WebSocket und Upload):
+**Tests** (laufen mit zufälligen Gewichten, prüfen Ausrichtung, Gesichts-Ausschnitt, Protokoll, Sprach-Routing, Segmentierung, Ton-Entfernung, WebSocket, Upload und DE/EN-Meldungen):
 
 ```sh
 cd backend
 pip install pytest httpx
-LIPREADER_AUTO_AVSR_DIR=../../auto_avsr LIPREADER_FACE_MODEL=../models/face_landmarker.task python -m pytest tests -q
+LIPREADER_AUTO_AVSR_DIR=../../auto_avsr LIPREADER_MULTIVSR_DIR=../../multivsr \
+  LIPREADER_FACE_MODEL=../models/face_landmarker.task python -m pytest tests -q
 ```
 
 **Vorschaubild** neu erzeugen (1200 × 630, `public/og-image.png`): `npm run og-image`.
@@ -174,8 +187,13 @@ LIPREADER_AUTO_AVSR_DIR=../../auto_avsr LIPREADER_FACE_MODEL=../models/face_land
 
 | Variable | Standard | Bedeutung |
 | --- | --- | --- |
-| `LIPREADER_CHECKPOINT` | `/weights/vsr_trlrs2lrs3vox2avsp_base.pth` | VSR-Checkpoint |
+| `LIPREADER_CHECKPOINT` | `/weights/vsr_trlrs2lrs3vox2avsp_base.pth` | Auto-AVSR-Checkpoint (Englisch) |
 | `LIPREADER_AUTO_AVSR_DIR` | `/opt/auto_avsr` | Checkout von auto_avsr (im Image gepinnt) |
+| `LIPREADER_MULTIVSR_MODEL` | `/weights/multivsr/multivsr_slim.pth` | MultiVSR-Gewichte (Deutsch); fehlt die Datei, wird `model.pth` daneben genommen |
+| `LIPREADER_MULTIVSR_FEATURES` | `/weights/multivsr/feature_extractor.pth` | VTP-Merkmalsextraktor (nur mit den Original-Gewichten nötig) |
+| `LIPREADER_MULTIVSR_DIR` | `/opt/multivsr` | Checkout von multivsr (im Image gepinnt) |
+| `LIPREADER_MULTIVSR_BEAM` | `0` (auto: 20 GPU / 5 CPU) | Beam-Breite für MultiVSR |
+| `LIPREADER_AUTO_LANGS` | `en,de` | Sprachen, zwischen denen *Erkennen* wählt |
 | `LIPREADER_FACE_MODEL` | `/opt/models/face_landmarker.task` | MediaPipe-Modell für den Datei-Modus |
 | `LIPREADER_DEVICE` | `auto` | `auto`, `cpu`, `cuda`, `cuda:1` … |
 | `LIPREADER_BEAM_SIZE` | `0` (auto: 40 GPU / 12 CPU) | Beam-Breite der Dekodierung |
@@ -189,30 +207,26 @@ Im Frontend: `VITE_PUBLIC_URL` (absolute Adresse für `og:image`/`og:url`, im Do
 
 ## Schnittstellen
 
-**`GET /api/health`** → `{ "model": { "state": "ready|loading|error", "device": "cuda|cpu", … }, "max_upload_mb": 200, … }`
+**`GET /api/health`** → `{ "model": { "state": "ready|loading|error", "languages": {"en": true, "de": true, "auto": true}, "tracks": {"en": ["mouth"], "de": ["face"], "auto": ["mouth", "face"]}, "models": {…}, "device": "cpu" }, "max_upload_mb": 200, … }`
 
-**`WS /ws/transcribe`** – pro Segment eine binäre Nachricht (little-endian):
+**`WS /ws/transcribe?ui=de|en`** – pro Segment eine binäre Nachricht: `LRV2`, uint32 Länge des Kopfs (little-endian), JSON-Kopf, dann die Bildspuren hintereinander:
 
-| Offset | Typ | Inhalt |
-| --- | --- | --- |
-| 0 | 4 Byte | `LRV1` |
-| 4 | uint32 | Segment-ID |
-| 8 / 10 | uint16 | Breite / Höhe (96) |
-| 12 | uint16 | fps (25) |
-| 14 | uint16 | reserviert |
-| 16 | uint32 | Anzahl Frames T |
-| 20 | T · 9216 Byte | Graustufen-Pixel |
+```json
+{"id": 7, "lang": "de", "fps": 25, "frames": 110,
+ "tracks": [{"kind": "mouth", "size": 96, "channels": 1, "enc": "raw"},
+            {"kind": "face", "size": 96, "channels": 3, "enc": "jpeg", "sizes": [2351, 2290, …]}]}
+```
 
-Antworten (JSON): `hello`, `processing {id}`, `result {id, text, raw, frames, ms}`, `error {id, code, message}`; `{"type":"ping"}` → `pong`.
+`lang` ist `en`, `de` oder `auto`; welche Spuren nötig sind, steht in `tracks` von `/api/health`. `raw` = T · 96 · 96 · channels Byte, `jpeg` = T einzelne JPEGs mit den Längen aus `sizes`. Antworten (JSON): `hello`, `processing {id}`, `result {id, text, raw, lang, frames, ms}`, `error {id, code, message}`; `{"type":"ping"}` → `pong`. `ui` wählt die Sprache der Fehlermeldungen.
 
-**`POST /api/transcribe-video?sensitivity=5&mode=activity|full`** – Video als Request-Body (`Content-Type: video/mp4`). Antwort ist NDJSON:
+**`POST /api/transcribe-video?lang=en|de|auto&ui=de|en&sensitivity=5&mode=activity|full`** – Video als Request-Body (`Content-Type: video/mp4`). Antwort ist NDJSON:
 
 ```
 {"type":"stage","stage":"prepare"}
 {"type":"info","duration":12.4,"frames":310,"rotation":0,"audio_removed":true,…}
 {"type":"progress","stage":"faces","done":120,"total":310}
 {"type":"segments","count":2,"ranges":[[0.4,4.1],[5.0,9.8]]}
-{"type":"segment","index":0,"start":0.4,"end":4.1,"text":"How are you today","raw":"HOW ARE YOU TODAY","ms":830}
+{"type":"segment","index":0,"start":0.4,"end":4.1,"text":"How are you today","raw":"HOW ARE YOU TODAY","lang":"en","ms":830}
 {"type":"progress","stage":"read","done":1,"total":2}
 {"type":"done","segments":2,"elapsed":14.2}
 ```
@@ -234,7 +248,7 @@ Umgesetzt in `frontend/src/styles.css`:
 
 ## Grenzen
 
-- Lippenlesen ist grundsätzlich mehrdeutig: Selbst unter Idealbedingungen liegt die Wortfehlerrate des besten Modells bei rund 20 %. Frontales Gesicht, gutes Licht und deutliche Artikulation helfen.
-- Das Modell kennt nur **Englisch** und wurde auf TED/TEDx-Videos trainiert.
-- Auf der CPU dauert ein Satz je nach Rechner ein bis mehrere Sekunden; eine GPU macht den Live-Modus deutlich flüssiger.
+- Lippenlesen ist grundsätzlich mehrdeutig: Selbst unter Idealbedingungen liegt die Wortfehlerrate bei rund 20 % (Englisch) bzw. 40 % (Deutsch) – auf Deutsch ist also etwa jedes zweite bis dritte Wort falsch. Frontales Gesicht, gutes Licht und deutliche Artikulation helfen.
+- Englisch wurde auf TED/TEDx-Videos trainiert, Deutsch auf YouTube-Videos (rund 650 Stunden). Andere Sprachen kennt LipReader nicht; *Erkennen* wählt nur zwischen Englisch und Deutsch.
+- Auf der CPU dauert ein Satz je nach Rechner ein bis mehrere Sekunden (Deutsch etwa 3–6 s); eine GPU macht den Live-Modus deutlich flüssiger.
 - Die Schwellen der Sprachaktivität sind Startwerte – mit dem Regler *Empfindlichkeit* lassen sie sich anpassen (die Markierung im Balken zeigt die Startschwelle).

@@ -1,32 +1,51 @@
 #!/usr/bin/env sh
-# Lädt einen vortrainierten Auto-AVSR-VSR-Checkpoint (LRS3, Englisch) nach ./models
-# Quelle: Model Zoo in https://github.com/mpc001/auto_avsr (Google Drive)
+# Lädt die Modellgewichte nach ./models
+#   Englisch: Auto-AVSR-Checkpoint (LRS3), https://github.com/mpc001/auto_avsr
+#   Deutsch:  MultiVSR (VGG Oxford),      https://github.com/Sindhu-Hegde/multivsr
 #
-#   ./scripts/download-weights.sh                   # Standard: bestes Modell (WER 20,3 %)
-#   ./scripts/download-weights.sh vsr_trlrs3_base.pth
+#   ./scripts/download-weights.sh          # beide (~5,5 GB Download)
+#   ./scripts/download-weights.sh en       # nur Englisch (~1 GB)
+#   ./scripts/download-weights.sh de       # nur Deutsch (~4,5 GB)
 set -eu
 
-NAME="${1:-vsr_trlrs2lrs3vox2avsp_base.pth}"
-case "$NAME" in
-  vsr_trlrs2lrs3vox2avsp_base.pth) ID=1r1kx7l9sWnDOCnaFHIGvOtzuhFyFA88_; MD5=49f77 ;;
-  vsr_trlrs3vox2_base.pth)         ID=1shcWXUK2iauRhW9NbwCc25FjU1CoMm8i; MD5=774a6 ;;
-  vsr_trlrs3_base.pth)             ID=12PNM5szUsk_CuaV1yB9dL_YWvSM1zvAd; MD5=c00a7 ;;
-  *) echo "Unbekannter Checkpoint: $NAME" >&2; exit 1 ;;
-esac
-
+WHAT="${1:-all}"
 DIR="$(cd "$(dirname "$0")/.." && pwd)/models"
-mkdir -p "$DIR"
-OUT="$DIR/$NAME"
+mkdir -p "$DIR/multivsr"
 
-if ! python3 -m gdown --version >/dev/null 2>&1; then
-  echo "Installiere gdown (Google-Drive-Downloader) …"
-  python3 -m pip install --user --quiet gdown
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+# fetch <Datei> <SHA256> <URL> [Ersatz-Befehl]
+fetch() {
+  out="$1"; want="$2"; url="$3"
+  if [ -f "$out" ] && [ "$(sha256 "$out")" = "$want" ]; then
+    echo "Schon vorhanden: $out"; return 0
+  fi
+  echo "Lade $(basename "$out") …"
+  curl -fL --retry 3 -o "$out" "$url" || { [ -n "${4:-}" ] && sh -c "$4"; }
+  got="$(sha256 "$out")"
+  if [ "$got" != "$want" ]; then
+    echo "SHA256 passt nicht für $out ($got). Datei löschen und erneut versuchen." >&2; exit 1
+  fi
+  echo "OK: $out"
+}
+
+if [ "$WHAT" = all ] || [ "$WHAT" = en ]; then
+  # Google Drive (Original) sperrt oft – daher zuerst ein fest gepinnter Hugging-Face-Spiegel
+  fetch "$DIR/vsr_trlrs2lrs3vox2avsp_base.pth" \
+    fbf7cd70ff1c0e694b3030fb779dbb4570f04e4b841d62f9296c229e94878ddb \
+    https://huggingface.co/PLB/vsr_trlrs2lrs3vox2avsp_base/resolve/0f7944cb1040470642a3401b58aac4e4f68e0bda/vsr_trlrs2lrs3vox2avsp_base.pth \
+    "python3 -m pip install --user --quiet gdown && python3 -m gdown 'https://drive.google.com/uc?id=1r1kx7l9sWnDOCnaFHIGvOtzuhFyFA88_' -O '$DIR/vsr_trlrs2lrs3vox2avsp_base.pth'"
 fi
 
-python3 -m gdown "https://drive.google.com/uc?id=$ID" -O "$OUT"
-
-SUM="$(python3 -c "import hashlib,sys;h=hashlib.md5();f=open(sys.argv[1],'rb');[h.update(c) for c in iter(lambda:f.read(1<<20),b'')];print(h.hexdigest())" "$OUT")"
-case "$SUM" in
-  "$MD5"*) echo "OK: $OUT (MD5 $SUM)" ;;
-  *) echo "MD5 passt nicht ($SUM, erwartet $MD5…). Datei prüfen oder manuell laden." >&2; exit 1 ;;
-esac
+if [ "$WHAT" = all ] || [ "$WHAT" = de ]; then
+  fetch "$DIR/multivsr/model.pth" \
+    cd89f095cb3c653bacea5d18155b2235d78f9c36bd001db7aef60cca2a0cbf2c \
+    https://www.robots.ox.ac.uk/~vgg/research/multivsr/model.pth
+  fetch "$DIR/multivsr/feature_extractor.pth" \
+    3c822d0ec5a6d3f9abd9f2aac86eb73ec6af0eb8795bc7438ec205013a97125c \
+    https://www.robots.ox.ac.uk/~vgg/research/vtp-for-lip-reading/checkpoints/extended_train_data/feature_extractor.pth
+  echo "Tipp: auf ~0,6 GB verschlanken (spart RAM und Platz), siehe README → Modellgewichte."
+fi

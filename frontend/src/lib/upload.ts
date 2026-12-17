@@ -1,5 +1,8 @@
 // Datei-Upload per XHR (für den Upload-Fortschritt) mit NDJSON-Antwort (Verarbeitungsfortschritt).
 
+import { getLocale, t } from '../i18n';
+import type { Spoken } from './socket';
+
 export type UploadEvent =
   | { type: 'upload'; loaded: number; total: number }
   | { type: 'stage'; stage: 'queued' | 'prepare' }
@@ -15,7 +18,7 @@ export type UploadEvent =
     }
   | { type: 'progress'; stage: 'faces' | 'read'; done: number; total: number }
   | { type: 'segments'; count: number; ranges: Array<[number, number]> }
-  | { type: 'segment'; index: number; start: number; end: number; text: string; raw: string; ms: number }
+  | { type: 'segment'; index: number; start: number; end: number; text: string; raw: string; lang: string | null; ms: number }
   | { type: 'warning'; code: string; message: string }
   | { type: 'error'; message: string }
   | { type: 'done'; segments: number; elapsed: number };
@@ -23,6 +26,7 @@ export type UploadEvent =
 export interface UploadOptions {
   sensitivity: number;
   mode: 'activity' | 'full';
+  lang: Spoken;
 }
 
 export function uploadVideo(
@@ -31,7 +35,12 @@ export function uploadVideo(
   onEvent: (ev: UploadEvent) => void,
 ): { abort(): void; done: Promise<void> } {
   const xhr = new XMLHttpRequest();
-  const params = new URLSearchParams({ sensitivity: String(options.sensitivity), mode: options.mode });
+  const params = new URLSearchParams({
+    sensitivity: String(options.sensitivity),
+    mode: options.mode,
+    lang: options.lang,
+    ui: getLocale(),
+  });
   xhr.open('POST', `${import.meta.env.BASE_URL}api/transcribe-video?${params}`);
   xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
 
@@ -69,7 +78,7 @@ export function uploadVideo(
       if (xhr.status === 200) {
         drain(true);
       } else {
-        let message = `Server-Fehler ${xhr.status}`;
+        let message = t('upload_server_error', { status: xhr.status });
         try {
           message = (JSON.parse(xhr.responseText) as { detail?: string }).detail ?? message;
         } catch {
@@ -80,7 +89,7 @@ export function uploadVideo(
       resolve();
     };
     xhr.onerror = () => {
-      onEvent({ type: 'error', message: 'Server nicht erreichbar.' });
+      onEvent({ type: 'error', message: t('upload_unreachable') });
       resolve();
     };
     xhr.onabort = () => resolve();

@@ -20,7 +20,7 @@ def _path(name: str, default: str) -> Path:
 class Settings:
     # Checkout von github.com/mpc001/auto_avsr (enthält espnet/, datamodule/, spm/)
     auto_avsr_dir: Path
-    # Vortrainierter VSR-Checkpoint (LRS3, Englisch)
+    # Vortrainierter Auto-AVSR-Checkpoint (LRS3, Englisch)
     checkpoint: Path
     # MediaPipe-Modell für die serverseitige Mund-Erkennung im Datei-Modus
     face_model: Path
@@ -35,6 +35,16 @@ class Settings:
     allowed_origins: tuple[str, ...]
     # Gebaute Frontend-Dateien, die das Backend selbst ausliefert (leer = nur API)
     static_dir: Path | None
+    # Checkout von github.com/Sindhu-Hegde/multivsr (models.py, checkpoints/multilingual/)
+    multivsr_dir: Path
+    # MultiVSR-Gewichte: entweder die schlanke Datei aus slim_multivsr.py …
+    multivsr_model: Path
+    # … oder model.pth plus VTP-Merkmalsextraktor im Originalformat
+    multivsr_features: Path
+    # 0 → automatisch (20 auf GPU, 5 auf CPU)
+    multivsr_beam: int
+    # Sprachen, die "Automatisch" unterscheidet (Whisper-Codes)
+    auto_langs: tuple[str, ...]
 
 
 def load_settings() -> Settings:
@@ -50,4 +60,11 @@ def load_settings() -> Settings:
         max_video_seconds=_int("LIPREADER_MAX_VIDEO_SECONDS", 600),
         allowed_origins=tuple(o.strip().rstrip("/") for o in origins.split(",") if o.strip()),
         static_dir=Path(os.environ["LIPREADER_STATIC_DIR"]) if os.environ.get("LIPREADER_STATIC_DIR") else None,
+        multivsr_dir=_path("LIPREADER_MULTIVSR_DIR", "/opt/multivsr"),
+        multivsr_model=_path("LIPREADER_MULTIVSR_MODEL", "/weights/multivsr/multivsr_slim.pth"),
+        multivsr_features=_path("LIPREADER_MULTIVSR_FEATURES", "/weights/multivsr/feature_extractor.pth"),
+        multivsr_beam=_int("LIPREADER_MULTIVSR_BEAM", 0),
+        auto_langs=tuple(
+            c.strip() for c in os.environ.get("LIPREADER_AUTO_LANGS", "en,de").split(",") if c.strip()
+        ),
     )

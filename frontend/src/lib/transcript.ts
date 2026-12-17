@@ -1,4 +1,8 @@
 // Transkript: Einträge mit Zeitstempel, neuester oben; Export als .txt und Kopieren.
+// Einträge speichern Rohdaten (Dauer, Datei, Sprache) – Texte entstehen erst beim Anzeigen,
+// damit ein Wechsel der Oberflächensprache alles mitübersetzt.
+
+import { intlLocale, t, type Key } from '../i18n';
 
 export type EntryStatus = 'queued' | 'pending' | 'done' | 'empty' | 'error';
 
@@ -6,25 +10,31 @@ export interface Entry {
   id: number;
   at: Date;
   status: EntryStatus;
-  text: string;
+  text: string; // erkannter Text oder Fehlermeldung vom Server
+  errorKey?: Key; // lokale Fehlermeldung, wird übersetzt
   source: 'live' | 'file';
-  detail: string; // z. B. "3,2 s" oder "talk.mp4 · 00:12–00:15"
-  stamp?: string; // ersetzt die Uhrzeit, z. B. Position im Video "00:12"
+  seconds?: number; // Live: Länge des Segments
+  manual?: boolean;
+  file?: string; // Datei-Modus: Name und Position im Video
+  range?: [number, number];
+  lang?: string | null; // erkannte Sprache (en/de)
 }
-
-const time = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 export function clock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
-const STATUS_TEXT: Record<Exclude<EntryStatus, 'done'>, string> = {
-  queued: 'Wartet auf Server …',
-  pending: 'Verarbeitet …',
-  empty: 'Nichts erkannt',
-  error: 'Fehler',
+const STATUS_KEY: Record<Exclude<EntryStatus, 'done'>, Key> = {
+  queued: 'entry_queued',
+  pending: 'entry_pending',
+  empty: 'entry_empty',
+  error: 'entry_error',
 };
+
+function timeOf(date: Date): string {
+  return date.toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
 
 export class Transcript {
   private entries: Entry[] = [];
@@ -76,27 +86,37 @@ export class Transcript {
     return this.entries.filter((e) => e.status === 'done');
   }
 
+  private where(e: Entry): string {
+    if (e.source === 'file' && e.range) return `${e.file ?? ''} · ${clock(e.range[0])}–${clock(e.range[1])}`;
+    const secs = (e.seconds ?? 0).toLocaleString(intlLocale(), { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+    return `${secs} s${e.manual ? ` · ${t('manual')}` : ''}`;
+  }
+
   /** Chronologisch, eine Zeile pro Satz. */
   toText(): string {
     return this.recognised
-      .map((e) => `[${e.source === 'file' ? e.detail : time.format(e.at)}] ${e.text}`)
+      .map((e) => {
+        const when = e.source === 'file' ? this.where(e) : timeOf(e.at);
+        const lang = e.lang ? ` [${e.lang.toUpperCase()}]` : '';
+        return `[${when}]${lang} ${e.text}`;
+      })
       .join('\n');
   }
 
   download(): void {
     const now = new Date();
     const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    const header = `LipReader – Transkript\nExportiert: ${now.toLocaleString('de-DE')}\n\n`;
+    const header = `${t('export_title')}\n${t('export_date', { date: now.toLocaleString(intlLocale()) })}\n\n`;
     const blob = new Blob([header + this.toText() + '\n'], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `lipreader-transkript-${stamp}.txt`;
+    a.download = t('export_file', { date: stamp });
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  private render(): void {
+  render(): void {
     const frag = document.createDocumentFragment();
     for (let i = this.entries.length - 1; i >= 0; i--) {
       const e = this.entries[i];
@@ -104,22 +124,35 @@ export class Transcript {
       li.className = 'entry';
       li.dataset.status = e.status;
 
-      const t = document.createElement('time');
-      t.className = 'entry-time';
-      t.dateTime = e.at.toISOString();
-      t.textContent = e.stamp ?? time.format(e.at);
+      const time = document.createElement('time');
+      time.className = 'entry-time';
+      time.dateTime = e.at.toISOString();
+      time.textContent = e.source === 'file' && e.range ? clock(e.range[0]) : timeOf(e.at);
 
       const body = document.createElement('div');
       body.className = 'entry-body';
       const text = document.createElement('p');
       text.className = 'entry-text';
-      text.textContent = e.status === 'done' ? e.text : e.status === 'error' && e.text ? e.text : STATUS_TEXT[e.status as Exclude<EntryStatus, 'done'>];
+      if (e.status === 'done') {
+        text.textContent = e.text;
+        if (e.lang) text.lang = e.lang;
+      } else if (e.status === 'error' && (e.errorKey || e.text)) {
+        text.textContent = e.errorKey ? t(e.errorKey) : e.text;
+      } else {
+        text.textContent = t(STATUS_KEY[e.status as Exclude<EntryStatus, 'done'>]);
+      }
       const meta = document.createElement('p');
       meta.className = 'entry-meta';
-      meta.textContent = `${e.source === 'live' ? 'Live' : 'Datei'} · ${e.detail}`;
+      if (e.lang) {
+        const badge = document.createElement('span');
+        badge.className = 'entry-lang';
+        badge.textContent = e.lang.toUpperCase();
+        meta.append(badge);
+      }
+      meta.append(`${t(e.source === 'live' ? 'src_live' : 'src_file')} · ${this.where(e)}`);
       body.append(text, meta);
 
-      li.append(t, body);
+      li.append(time, body);
       frag.appendChild(li);
     }
     this.list.replaceChildren(frag);

@@ -1,21 +1,47 @@
-// Live-Modus: Kamera → FaceLandmarker → Mund-Ausschnitt (25 fps) → Segmente → WebSocket.
+// Live-Modus: Kamera → FaceLandmarker → Ausschnitte (25 fps) → Segmente → WebSocket.
+// Englisch: Mund in Graustufen; Deutsch/Erkennen: unteres Gesicht in Farbe (+ Mund bei Erkennen).
 // Eine einzige requestAnimationFrame-Schleife treibt Erkennung, Overlay und Anzeigen.
 
 import type { FaceLandmarker } from '@mediapipe/tasks-vision';
+import { t, type Key } from './i18n';
 import { CameraError, openCamera, stopStream } from './lib/camera';
+import { FaceCropper } from './lib/face';
 import { createLandmarker, largestFace, type Face } from './lib/landmarker';
-import { CROP, MouthCropper, mouthFeatures, stablePoints } from './lib/mouth';
+import { CROP, MouthCropper, mouthFeatures, stablePoints, type Roi } from './lib/mouth';
 import { FaceOverlay } from './lib/overlay';
 import { FPS, SpeechSegmenter, type Segment } from './lib/segmenter';
-import { TranscribeSocket, type ModelStatus, type ServerMessage } from './lib/socket';
+import {
+  TranscribeSocket,
+  type ModelStatus,
+  type Sample,
+  type ServerMessage,
+  type Spoken,
+  type Track,
+} from './lib/socket';
 import type { Transcript } from './lib/transcript';
 import { $ } from './ui';
 
 type AlertCode = 'noface' | 'multiface' | 'dark' | 'offline' | 'model';
 type Status = 'ready' | 'reading' | 'processing';
 
-const STATUS_LABEL: Record<Status, string> = { ready: 'Bereit', reading: 'Liest ab', processing: 'Verarbeitet' };
+const STATUS_KEY: Record<Status, Key> = { ready: 'status_ready', reading: 'status_reading', processing: 'status_processing' };
 const DARK_LEVEL = 45; // mittlere Helligkeit 0…255, darunter wird gewarnt
+const DEFAULT_TRACKS: Record<Spoken, Track[]> = { en: ['mouth'], de: ['face'], auto: ['mouth', 'face'] };
+
+/** Text für den Modell-Hinweis oder null, wenn die gewählte Sprache bereitsteht. */
+export function modelProblem(model: ModelStatus, spoken: Spoken): string | null {
+  if (model.state === 'loading' || model.state === 'idle') {
+    return model.languages?.[spoken] ? null : t('alert_model_loading');
+  }
+  if (model.languages && !model.languages[spoken]) {
+    if (model.state === 'error') {
+      const error = Object.values(model.models ?? {}).find((m) => m.error)?.error ?? '?';
+      return t('alert_model_error', { error });
+    }
+    return t('alert_lang_missing', { lang: t(`lang_${spoken}`) });
+  }
+  return null;
+}
 
 export class LiveController {
   private readonly video = $<HTMLVideoElement>('video');
@@ -35,8 +61,13 @@ export class LiveController {
 
   private readonly overlay = new FaceOverlay($('overlay'));
   private readonly cropper = new MouthCropper();
-  private readonly segmenter: SpeechSegmenter;
+  private readonly faceCropper = new FaceCropper();
+  private readonly segmenter: SpeechSegmenter<Sample>;
   private readonly socket: TranscribeSocket;
+
+  private spoken: Spoken = 'en';
+  private model: ModelStatus | null = null;
+  private cameraLabel: Key = 'btn_camera';
 
   private landmarker: FaceLandmarker | null = null;
   private stream: MediaStream | null = null;
@@ -77,13 +108,13 @@ export class LiveController {
           // Zurückgehaltene Segmente wurden gerade gesendet
           this.transcript.updateWhere((e) => e.status === 'queued', { status: 'pending' });
         } else if (state === 'offline') {
-          for (const id of this.inflight) this.transcript.update(id, { status: 'error', text: 'Verbindung unterbrochen' });
+          for (const id of this.inflight) this.transcript.update(id, { status: 'error', errorKey: 'err_connection_lost' });
           this.inflight.clear();
         }
         this.refresh();
       },
       onMessage: (msg) => this.handleMessage(msg),
-      onDropped: (id) => this.transcript.update(id, { status: 'error', text: 'Verworfen – Server offline' }),
+      onDropped: (id) => this.transcript.update(id, { status: 'error', errorKey: 'err_dropped' }),
     });
 
     this.btnCamera.addEventListener('click', () => void this.start());
@@ -109,6 +140,36 @@ export class LiveController {
     this.segmenter.sensitivity = value;
   }
 
+  /** Gesprochene Sprache wechseln: laufendes Segment verwerfen, es passt nicht mehr zum Format. */
+  setLanguage(lang: Spoken): void {
+    if (lang === this.spoken) return;
+    this.spoken = lang;
+    this.segmenter.reset();
+    this.cropper.reset();
+    this.faceCropper.reset();
+    if (this.model) this.setModelAlert(this.model);
+    this.refresh();
+  }
+
+  private get tracks(): Track[] {
+    return this.model?.tracks?.[this.spoken] ?? DEFAULT_TRACKS[this.spoken];
+  }
+
+  /** Nach Wechsel der Oberflächensprache alle selbst gesetzten Texte neu schreiben. */
+  relabel(): void {
+    this.status = null;
+    this.btnRecord.textContent = '';
+    this.btnCamera.textContent = t(this.cameraLabel);
+    if (this.model) this.setModelAlert(this.model);
+    this.socket.reconnect();
+    this.refresh();
+  }
+
+  private setCameraLabel(key: Key): void {
+    this.cameraLabel = key;
+    this.btnCamera.textContent = t(key);
+  }
+
   get isRunning(): boolean {
     return this.running;
   }
@@ -118,7 +179,7 @@ export class LiveController {
     if (this.running) return;
     this.cameraError.hidden = true;
     this.btnCamera.disabled = true;
-    this.btnCamera.textContent = 'Startet …';
+    this.setCameraLabel('btn_camera_starting');
     try {
       const [stream, landmarker] = await Promise.all([
         openCamera(),
@@ -134,13 +195,10 @@ export class LiveController {
     } catch (err) {
       stopStream(this.stream);
       this.stream = null;
-      this.cameraError.textContent =
-        err instanceof CameraError
-          ? err.message
-          : 'Gesichtserkennung konnte nicht geladen werden. Lade die Seite neu oder probiere einen anderen Browser.';
+      this.cameraError.textContent = err instanceof CameraError ? err.text : t('landmarker_error');
       this.cameraError.hidden = false;
       this.btnCamera.disabled = false;
-      this.btnCamera.textContent = 'Erneut versuchen';
+      this.setCameraLabel('btn_retry');
       if (!(err instanceof CameraError)) console.error(err);
       return;
     }
@@ -167,6 +225,7 @@ export class LiveController {
     this.segmenter.stop();
     this.segmenter.reset();
     this.cropper.reset();
+    this.faceCropper.reset();
     this.overlay.setTarget(null, null);
     this.overlay.render();
     stopStream(this.stream);
@@ -177,7 +236,7 @@ export class LiveController {
     this.controls.hidden = true;
     this.intro.hidden = false;
     this.btnCamera.disabled = false;
-    this.btnCamera.textContent = 'Kamera starten';
+    this.setCameraLabel('btn_camera');
     for (const code of ['noface', 'multiface', 'dark'] as const) this.setAlert(code, false);
   }
 
@@ -190,14 +249,20 @@ export class LiveController {
     if (!this.running) return;
     this.raf = requestAnimationFrame(this.loop);
     const video = this.video;
-    if (video.readyState < 2 || !this.landmarker) return;
+    // Leere Frames (Kamera getrennt, Spur beendet) würden MediaPipe abstürzen lassen
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight || !this.landmarker) return;
 
     // Erkennung nur bei neuem Kamerabild
     if (video.currentTime !== this.lastVideoTime) {
       this.lastVideoTime = video.currentTime;
       const ts = now > this.lastTs ? now : this.lastTs + 1;
       this.lastTs = ts;
-      this.face = largestFace(this.landmarker.detectForVideo(video, ts));
+      try {
+        this.face = largestFace(this.landmarker.detectForVideo(video, ts));
+      } catch (err) {
+        console.warn(err);
+        this.face = null;
+      }
       this.fpsCount++;
     }
 
@@ -223,29 +288,44 @@ export class LiveController {
   private sample(): void {
     const video = this.video;
     const face = this.face;
-    let gray: Uint8Array | null = null;
+    let sample: Sample | null = null;
     let features: Float32Array | null = null;
 
     if (face) {
       const w = video.videoWidth;
       const h = video.videoHeight;
-      const crop = this.cropper.crop(video, stablePoints(face.landmarks, w, h));
-      gray = crop.gray;
+      const tracks = this.tracks;
+      sample = {};
+      let roi: Roi | null = null;
+      let brightness = 0;
+      if (tracks.includes('mouth')) {
+        const crop = this.cropper.crop(video, stablePoints(face.landmarks, w, h));
+        sample.mouth = crop.gray;
+        roi = crop.roi;
+        brightness = crop.brightness;
+      }
+      if (tracks.includes('face')) {
+        const crop = this.faceCropper.crop(video, face.landmarks, w, h);
+        sample.face = crop.image;
+        roi = crop.roi; // zeigt den größeren Ausschnitt
+        brightness = crop.brightness;
+      }
       features = mouthFeatures(face.landmarks, w, h);
-      this.brightness = 0.9 * this.brightness + 0.1 * crop.brightness;
-      this.overlay.setTarget({ x: face.box.x * w, y: face.box.y * h, w: face.box.w * w, h: face.box.h * h }, crop.roi);
-      this.drawPreview(gray);
+      this.brightness = 0.9 * this.brightness + 0.1 * brightness;
+      this.overlay.setTarget({ x: face.box.x * w, y: face.box.y * h, w: face.box.w * w, h: face.box.h * h }, roi);
+      this.drawPreview(sample);
       this.noFaceFrames = 0;
       this.multiFrames = face.count > 1 ? FPS : Math.max(0, this.multiFrames - 1);
     } else {
       this.cropper.reset();
+      this.faceCropper.reset();
       this.overlay.setTarget(null, null);
       this.noFaceFrames++;
       this.multiFrames = 0;
       if (this.noFaceFrames % 12 === 1) this.brightness = this.frameBrightness();
     }
 
-    const tick = this.segmenter.push(gray, features);
+    const tick = this.segmenter.push(sample, features);
     // Markierung im Balken sitzt bei 1/3 = Startschwelle
     this.meterValue = Math.min(1, tick.motion / (tick.threshold * 3));
 
@@ -264,7 +344,13 @@ export class LiveController {
     return sum / (d.length / 4);
   }
 
-  private drawPreview(gray: Uint8Array): void {
+  /** Vorschau zeigt genau das, was an den Server geht (bei Erkennen: das Gesicht). */
+  private drawPreview(sample: Sample): void {
+    if (sample.face) {
+      this.preview.putImageData(sample.face, 0, 0);
+      return;
+    }
+    const gray = sample.mouth!;
     const px = this.previewData.data;
     for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
       px[j] = px[j + 1] = px[j + 2] = gray[i];
@@ -274,18 +360,31 @@ export class LiveController {
   }
 
   // ---------------------------------------------------------- Segmente
-  private sendSegment(seg: Segment): void {
-    const seconds = (seg.frames.length / FPS).toLocaleString('de-DE', { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+  private sendSegment(seg: Segment<Sample>): void {
     const entry = this.transcript.add({
       at: seg.startedAt,
       status: 'pending',
       text: '',
       source: 'live',
-      detail: `${seconds} s${seg.manual ? ' · manuell' : ''}`,
+      seconds: seg.frames.length / FPS,
+      manual: seg.manual,
     });
-    const result = this.socket.send(entry.id, seg.frames);
-    if (result === 'queued') this.transcript.update(entry.id, { status: 'queued' });
-    else this.inflight.add(entry.id);
+    this.inflight.add(entry.id);
+    this.socket.send(entry.id, this.spoken, seg.frames).then(
+      (result) => {
+        if (result === 'queued') {
+          this.inflight.delete(entry.id);
+          this.transcript.update(entry.id, { status: 'queued' });
+        }
+        this.refresh();
+      },
+      (err) => {
+        console.error(err);
+        this.inflight.delete(entry.id);
+        this.transcript.update(entry.id, { status: 'error', errorKey: 'entry_error' });
+        this.refresh();
+      },
+    );
     this.refresh();
   }
 
@@ -294,7 +393,6 @@ export class LiveController {
       case 'hello':
       case 'pong':
         this.onModelStatus(msg.model);
-        this.setModelAlert(msg.model);
         break;
       case 'processing':
         this.inflight.add(msg.id);
@@ -302,30 +400,30 @@ export class LiveController {
         break;
       case 'result':
         this.inflight.delete(msg.id);
-        this.transcript.update(msg.id, { status: msg.text ? 'done' : 'empty', text: msg.text });
+        this.transcript.update(msg.id, { status: msg.text ? 'done' : 'empty', text: msg.text, lang: msg.lang });
         break;
       case 'error':
         if (msg.id !== null) {
           this.inflight.delete(msg.id);
           this.transcript.update(msg.id, { status: 'error', text: msg.message });
         }
-        if (msg.code === 'model') this.setModelAlert({ state: 'error', error: msg.message, device: null, checkpoint: '' });
+        if (msg.code === 'model') this.showModelAlert(msg.message);
         break;
     }
     this.refresh();
   }
 
   setModelAlert(model: ModelStatus): void {
+    const tracksBefore = this.tracks.join();
+    this.model = model;
+    if (this.tracks.join() !== tracksBefore) this.segmenter.reset(); // Format hat sich geändert
+    this.showModelAlert(modelProblem(model, this.spoken));
+  }
+
+  private showModelAlert(text: string | null): void {
     const el = this.alerts.get('model')!;
-    if (model.state === 'ready') {
-      el.hidden = true;
-      return;
-    }
-    el.textContent =
-      model.state === 'loading' || model.state === 'idle'
-        ? 'Das Lippenlese-Modell wird auf dem Server noch geladen …'
-        : `Modell nicht verfügbar: ${model.error ?? 'unbekannter Fehler'}`;
-    el.hidden = false;
+    el.hidden = !text;
+    if (text) el.textContent = text;
   }
 
   // ------------------------------------------------------------ Anzeige
@@ -340,9 +438,9 @@ export class LiveController {
     if (status !== this.status) {
       this.status = status;
       this.statusEl.dataset.state = status;
-      this.statusLabel.textContent = STATUS_LABEL[status];
+      this.statusLabel.textContent = t(STATUS_KEY[status]);
     }
-    const label = recording ? 'Stopp' : 'Start';
+    const label = t(recording ? 'btn_stop' : 'btn_start');
     if (this.btnRecord.textContent !== label) {
       this.btnRecord.textContent = label;
       this.btnRecord.setAttribute('aria-pressed', String(recording));

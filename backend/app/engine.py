@@ -1,5 +1,8 @@
 """Wrapper um das vortrainierte Auto-AVSR VSR-Modell (Conformer, LRS3, Englisch).
 
+Für Deutsch und die automatische Spracherkennung siehe multivsr.py; welches Modell
+ein Segment liest, entscheidet recognizer.py.
+
 Eingabe sind ausgerichtete Mund-Ausschnitte: (T, 96, 96) uint8, Graustufen, 25 fps –
 genau das Format, das das Frontend per WebSocket schickt und das der Datei-Modus
 serverseitig erzeugt. Die Vorverarbeitung entspricht `VideoTransform(subset="test")`
@@ -40,6 +43,18 @@ class Transcription:
     raw: str
     frames: int
     inference_ms: int
+    lang: str | None = "en"
+    lang_confidence: float | None = None
+
+
+def resolve_device(wanted: str) -> torch.device:
+    wanted = wanted.lower()
+    if wanted == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if wanted.startswith("cuda") and not torch.cuda.is_available():
+        log.warning("CUDA angefordert, aber nicht verfügbar – nutze CPU")
+        return torch.device("cpu")
+    return torch.device(wanted)
 
 
 def pretty_text(raw: str) -> str:
@@ -65,15 +80,6 @@ class VSREngine:
         self._text = None
 
     # ------------------------------------------------------------------ Laden
-    def _resolve_device(self) -> torch.device:
-        wanted = self.settings.device.lower()
-        if wanted == "auto":
-            return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        if wanted.startswith("cuda") and not torch.cuda.is_available():
-            log.warning("CUDA angefordert, aber nicht verfügbar – nutze CPU")
-            return torch.device("cpu")
-        return torch.device(wanted)
-
     def _load_weights(self, model: torch.nn.Module) -> None:
         path = self.settings.checkpoint
         if not path.is_file():
@@ -104,7 +110,7 @@ class VSREngine:
             if self.settings.torch_threads > 0:
                 torch.set_num_threads(self.settings.torch_threads)
 
-            self.device = self._resolve_device()
+            self.device = resolve_device(self.settings.device)
             text = TextTransform()
             token_list = text.token_list
             model = E2E(len(token_list), "video")

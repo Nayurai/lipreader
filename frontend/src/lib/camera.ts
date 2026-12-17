@@ -1,23 +1,29 @@
 // Kamera über getUserMedia – ausdrücklich ohne Audio.
 
+import { t } from '../i18n';
+
+type CameraCode = 'insecure' | 'unsupported' | 'denied' | 'notfound' | 'busy' | 'unknown';
+
 export class CameraError extends Error {
   constructor(
-    readonly code: 'insecure' | 'unsupported' | 'denied' | 'notfound' | 'busy' | 'unknown',
-    message: string,
+    readonly code: CameraCode,
+    readonly detail = '',
   ) {
-    super(message);
+    super(code);
+  }
+
+  /** Übersetzt erst beim Anzeigen – die Sprache kann sich inzwischen geändert haben. */
+  get text(): string {
+    return t(`cam_${this.code}`, { name: this.detail });
   }
 }
 
 export async function openCamera(): Promise<MediaStream> {
   if (!window.isSecureContext) {
-    throw new CameraError(
-      'insecure',
-      'Die Kamera funktioniert nur über HTTPS (oder auf localhost). Öffne die Seite über https://.',
-    );
+    throw new CameraError('insecure');
   }
   if (!navigator.mediaDevices?.getUserMedia) {
-    throw new CameraError('unsupported', 'Dieser Browser unterstützt keinen Kamerazugriff.');
+    throw new CameraError('unsupported');
   }
   try {
     return await navigator.mediaDevices.getUserMedia({
@@ -34,18 +40,15 @@ export async function openCamera(): Promise<MediaStream> {
     switch (name) {
       case 'NotAllowedError':
       case 'SecurityError':
-        throw new CameraError(
-          'denied',
-          'Kamerazugriff verweigert. Erlaube die Kamera in den Website-Einstellungen deines Browsers (Schloss-Symbol in der Adressleiste) und versuche es erneut.',
-        );
+        throw new CameraError('denied');
       case 'NotFoundError':
       case 'OverconstrainedError':
-        throw new CameraError('notfound', 'Keine passende Kamera gefunden.');
+        throw new CameraError('notfound');
       case 'NotReadableError':
       case 'AbortError':
-        throw new CameraError('busy', 'Die Kamera wird gerade von einer anderen Anwendung benutzt.');
+        throw new CameraError('busy');
       default:
-        throw new CameraError('unknown', `Kamera konnte nicht gestartet werden (${name ?? 'unbekannter Fehler'}).`);
+        throw new CameraError('unknown', name ?? '?');
     }
   }
 }

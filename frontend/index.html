@@ -6,7 +6,7 @@
     <title>LipReader – Lippenlesen aus dem Kamerabild</title>
     <meta
       name="description"
-      content="LipReader liest Lippenbewegungen aus dem Webcam-Bild und zeigt das Gesprochene als Text – nur aus dem Bild, ganz ohne Ton."
+      content="LipReader liest Lippenbewegungen aus dem Webcam-Bild und zeigt das Gesprochene als Text – Englisch und Deutsch, nur aus dem Bild, ganz ohne Ton."
     />
     <!-- = oklch(0.17 0.014 260), Seitenhintergrund -->
     <meta name="theme-color" content="#0c1016" />
@@ -45,23 +45,27 @@
     <div class="page">
       <header class="topbar grid">
         <div class="topbar-inner">
-          <a class="brand" href="/" aria-label="LipReader Startseite">
+          <a class="brand" href="/" aria-label="LipReader Startseite" data-i18n-attr="aria-label:brand_home">
             <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
               <path d="M3 10V3h7M22 3h7v7M29 22v7h-7M10 29H3v-7" />
               <path d="M8 16c3-4 13-4 16 0-3 5-13 5-16 0Z" />
             </svg>
             <span>LipReader</span>
           </a>
-          <nav class="tabs" role="tablist" aria-label="Modus">
+          <nav class="tabs" role="tablist" aria-label="Modus" data-i18n-attr="aria-label:tabs_label">
             <span class="tabs-indicator" aria-hidden="true"></span>
-            <button class="tab" role="tab" id="tab-live" aria-selected="true" aria-controls="panel-live">Live</button>
-            <button class="tab" role="tab" id="tab-file" aria-selected="false" aria-controls="panel-file" tabindex="-1">
+            <button class="tab" role="tab" id="tab-live" aria-selected="true" aria-controls="panel-live" data-i18n="tab_live">Live</button>
+            <button class="tab" role="tab" id="tab-file" aria-selected="false" aria-controls="panel-file" tabindex="-1" data-i18n="tab_file">
               Datei
             </button>
           </nav>
           <p class="server" id="server-status" data-state="connecting">
-            <span class="dot" aria-hidden="true"></span><span id="server-label">Verbinde …</span>
+            <span class="dot" aria-hidden="true"></span><span id="server-label" data-i18n="server_connecting">Verbinde …</span>
           </p>
+          <div class="ui-lang" role="group" aria-label="Sprache der Oberfläche" data-i18n-attr="aria-label:ui_lang_label">
+            <button type="button" data-ui-lang="de" aria-pressed="true" lang="de">DE</button>
+            <button type="button" data-ui-lang="en" aria-pressed="false" lang="en">EN</button>
+          </div>
         </div>
       </header>
 
@@ -70,23 +74,30 @@
         <section class="col-main card" id="panel-live" role="tabpanel" aria-labelledby="tab-live">
           <div class="stage">
             <div class="intro" id="intro">
-              <p class="eyebrow">Nur Bild, kein Ton</p>
-              <h1>Lippenlesen direkt aus dem Kamerabild</h1>
-              <p class="lead">
-                LipReader erkennt dein Gesicht, schneidet nur die Mundregion aus und liest daraus gesprochene
-                englische Sätze ab.
+              <p class="eyebrow" data-i18n="intro_eyebrow">Nur Bild, kein Ton</p>
+              <h1 data-i18n="intro_title">Lippenlesen direkt aus dem Kamerabild</h1>
+              <p class="lead" data-i18n="intro_lead">
+                LipReader erkennt dein Gesicht und liest gesprochene Sätze von den Lippen ab – auf Englisch oder Deutsch.
               </p>
               <p class="notice" role="note">
-                <strong>Bitte beachten:</strong> Filme nur dein eigenes Gesicht oder Personen, die ausdrücklich
-                eingewilligt haben.
+                <strong data-i18n="notice_strong">Bitte beachten:</strong>
+                <span data-i18n="notice_text">Filme nur dein eigenes Gesicht oder Personen, die ausdrücklich eingewilligt haben.</span>
               </p>
               <ul class="facts">
-                <li>Kein Mikrofon – die Seite fragt nur die Kamera an.</li>
-                <li>An den Server gehen nur 96 × 96 px große Mund-Ausschnitte in Graustufen.</li>
-                <li>Nichts wird gespeichert, alles läuft im Arbeitsspeicher.</li>
+                <li data-i18n="fact_mic">Kein Mikrofon – die Seite fragt nur die Kamera an.</li>
+                <li id="fact-data">An den Server gehen nur 96 × 96 px große Mund-Ausschnitte in Graustufen.</li>
+                <li data-i18n="fact_store">Nichts wird gespeichert, alles läuft im Arbeitsspeicher.</li>
               </ul>
               <div class="actions">
-                <button class="btn btn--primary" id="btn-camera" type="button">Kamera starten</button>
+                <button class="btn btn--primary" id="btn-camera" type="button" data-i18n="btn_camera">Kamera starten</button>
+                <label class="select">
+                <span data-i18n="spoken_label">Gesprochen</span>
+                <select data-spoken id="spoken-intro">
+                  <option value="en" data-i18n="lang_en">Englisch</option>
+                  <option value="de" data-i18n="lang_de">Deutsch</option>
+                  <option value="auto" data-i18n="lang_auto">Erkennen (EN/DE)</option>
+                </select>
+              </label>
               </div>
               <p class="alert alert--danger" id="camera-error" role="alert" hidden></p>
             </div>
@@ -97,8 +108,8 @@
                 <div class="overlay" id="overlay" aria-hidden="true"></div>
               </div>
               <figure class="mouth-preview">
-                <canvas id="mouth-canvas" width="96" height="96" aria-label="Mund-Ausschnitt, der an den Server geht"></canvas>
-                <figcaption>An Server</figcaption>
+                <canvas id="mouth-canvas" width="96" height="96" aria-label="Ausschnitt, der an den Server geht" data-i18n-attr="aria-label:preview_label"></canvas>
+                <figcaption data-i18n="preview_caption">An Server</figcaption>
               </figure>
             </div>
           </div>
@@ -108,7 +119,7 @@
               <p class="status" id="live-status" data-state="ready">
                 <span class="dot" aria-hidden="true"></span><span id="live-status-label">Bereit</span>
               </p>
-              <div class="meter" title="Lippenbewegung – Markierung = Startschwelle">
+              <div class="meter" title="Lippenbewegung – Markierung = Startschwelle" data-i18n-attr="title:meter_title">
                 <span class="meter-fill" id="meter-fill"></span>
                 <span class="meter-mark" aria-hidden="true"></span>
               </div>
@@ -118,20 +129,28 @@
               <label class="switch">
                 <input type="checkbox" id="auto-toggle" checked />
                 <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                <span>Automatisch</span>
+                <span data-i18n="auto_toggle">Automatisch</span>
+              </label>
+              <label class="select">
+                <span data-i18n="spoken_label">Gesprochen</span>
+                <select data-spoken id="spoken-live">
+                  <option value="en" data-i18n="lang_en">Englisch</option>
+                  <option value="de" data-i18n="lang_de">Deutsch</option>
+                  <option value="auto" data-i18n="lang_auto">Erkennen (EN/DE)</option>
+                </select>
               </label>
               <label class="range">
-                <span>Empfindlichkeit</span>
+                <span data-i18n="sensitivity">Empfindlichkeit</span>
                 <input type="range" id="sensitivity" min="1" max="10" step="1" value="5" />
               </label>
               <span class="fps" id="fps">– fps</span>
-              <button class="btn btn--ghost" id="btn-camera-off" type="button">Kamera aus</button>
+              <button class="btn btn--ghost" id="btn-camera-off" type="button" data-i18n="btn_camera_off">Kamera aus</button>
             </div>
             <ul class="alerts" id="live-alerts" aria-live="polite">
-              <li class="alert alert--warn" data-alert="noface" hidden>Kein Gesicht im Bild – schau in die Kamera.</li>
-              <li class="alert alert--info" data-alert="multiface" hidden>Mehrere Gesichter – gelesen wird das größte.</li>
-              <li class="alert alert--warn" data-alert="dark" hidden>Zu dunkel – mehr Licht aufs Gesicht.</li>
-              <li class="alert alert--danger" data-alert="offline" hidden>Server nicht erreichbar – neuer Versuch läuft.</li>
+              <li class="alert alert--warn" data-alert="noface" data-i18n="alert_noface" hidden>Kein Gesicht im Bild – schau in die Kamera.</li>
+              <li class="alert alert--info" data-alert="multiface" data-i18n="alert_multiface" hidden>Mehrere Gesichter – gelesen wird das größte.</li>
+              <li class="alert alert--warn" data-alert="dark" data-i18n="alert_dark" hidden>Zu dunkel – mehr Licht aufs Gesicht.</li>
+              <li class="alert alert--danger" data-alert="offline" data-i18n="alert_offline" hidden>Server nicht erreichbar – neuer Versuch läuft.</li>
               <li class="alert alert--danger" data-alert="model" hidden></li>
             </ul>
           </div>
@@ -142,13 +161,13 @@
           <div class="stage">
             <label class="dropzone" id="dropzone">
               <input type="file" id="file-input" accept="video/mp4,.mp4,video/*" />
-              <p class="eyebrow">Datei-Modus</p>
-              <h1>Video komplett transkribieren</h1>
-              <p class="lead">
-                MP4 hierher ziehen oder auswählen. Der Server entfernt die Tonspur vor der Verarbeitung, schneidet den
-                Mund selbst aus und speichert nichts.
+              <p class="eyebrow" data-i18n="file_eyebrow">Datei-Modus</p>
+              <h1 data-i18n="file_title">Video komplett transkribieren</h1>
+              <p class="lead" data-i18n="file_lead">
+                MP4 hierher ziehen oder auswählen. Der Server entfernt die Tonspur vor der Verarbeitung, schneidet das
+                Gesicht selbst aus und speichert nichts.
               </p>
-              <span class="btn btn--primary" aria-hidden="true">Datei wählen</span>
+              <span class="btn btn--primary" aria-hidden="true" data-i18n="btn_choose_file">Datei wählen</span>
               <p class="hint" id="file-limit">Max. 200 MB · bis 10 Minuten</p>
             </label>
             <div class="viewport viewport--file" id="file-viewport" hidden>
@@ -158,20 +177,28 @@
 
           <div class="controls" id="file-controls" hidden>
             <div class="row">
-              <p class="progress-label" id="file-progress-label">Bereit</p>
+              <p class="progress-label" id="file-progress-label" data-i18n="prog_ready">Bereit</p>
               <div class="progress" role="progressbar" aria-labelledby="file-progress-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="file-progress">
                 <span class="progress-fill" id="file-progress-fill"></span>
               </div>
-              <button class="btn btn--primary btn--fixed" id="btn-transcribe" type="button">Transkribieren</button>
+              <button class="btn btn--primary btn--fixed" id="btn-transcribe" type="button" data-i18n="btn_transcribe">Transkribieren</button>
             </div>
             <div class="row row--sub">
               <label class="switch">
                 <input type="checkbox" id="speech-only" checked />
                 <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                <span>Nur Sprechpassagen</span>
+                <span data-i18n="speech_only">Nur Sprechpassagen</span>
+              </label>
+              <label class="select">
+                <span data-i18n="spoken_label">Gesprochen</span>
+                <select data-spoken id="spoken-file">
+                  <option value="en" data-i18n="lang_en">Englisch</option>
+                  <option value="de" data-i18n="lang_de">Deutsch</option>
+                  <option value="auto" data-i18n="lang_auto">Erkennen (EN/DE)</option>
+                </select>
               </label>
               <span class="file-name" id="file-name"></span>
-              <button class="btn btn--ghost" id="btn-other-file" type="button">Andere Datei</button>
+              <button class="btn btn--ghost" id="btn-other-file" type="button" data-i18n="btn_other_file">Andere Datei</button>
             </div>
             <ul class="alerts" id="file-alerts" aria-live="polite"></ul>
           </div>
@@ -180,25 +207,26 @@
         <!-- ============================ TRANSKRIPT =========================== -->
         <aside class="col-side card transcript" aria-labelledby="transcript-title">
           <header class="transcript-head">
-            <h2 id="transcript-title">Transkript <span class="count" id="transcript-count">0</span></h2>
+            <h2 id="transcript-title"><span data-i18n="transcript_title">Transkript</span> <span class="count" id="transcript-count">0</span></h2>
             <div class="btn-row">
-              <button class="btn btn--ghost" id="btn-copy" type="button">Kopieren</button>
+              <button class="btn btn--ghost" id="btn-copy" type="button" data-i18n="btn_copy">Kopieren</button>
               <button class="btn btn--ghost" id="btn-download" type="button">.txt</button>
-              <button class="btn btn--ghost" id="btn-clear" type="button">Leeren</button>
+              <button class="btn btn--ghost" id="btn-clear" type="button" data-i18n="btn_clear">Leeren</button>
             </div>
           </header>
           <ol class="entries" id="entries"></ol>
-          <p class="empty" id="transcript-empty">
+          <p class="empty" id="transcript-empty" data-i18n="transcript_empty">
             Noch nichts erkannt. Neue Sätze erscheinen hier oben – live aus der Kamera oder aus einem Video.
           </p>
         </aside>
       </main>
 
       <footer class="grid footer">
-        <p class="footer-inner">
-          Erkennt Englisch mit dem vortrainierten
-          <a href="https://github.com/mpc001/auto_avsr" rel="noopener noreferrer" target="_blank">Auto-AVSR</a>-Modell
-          (LRS3). Ergebnisse sind Schätzungen und können falsch sein.
+        <p class="footer-inner" data-i18n-html="footer_html">
+          Englisch liest
+          <a href="https://github.com/mpc001/auto_avsr" rel="noopener noreferrer" target="_blank">Auto-AVSR</a> (LRS3),
+          Deutsch <a href="https://github.com/Sindhu-Hegde/multivsr" rel="noopener noreferrer" target="_blank">MultiVSR</a>
+          (Universität Oxford). Ergebnisse sind Schätzungen und können falsch sein.
         </p>
       </footer>
     </div>

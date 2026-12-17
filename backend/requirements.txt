@@ -6,3 +6,12 @@ numpy==1.26.4
 av==12.3.0
 mediapipe==0.10.21
 sentencepiece==0.2.0
+# MultiVSR (Deutsch): Abhängigkeiten von models.py, auf eine mit torch 2.4.1 geprüfte Auflösung gepinnt
+einops==0.8.1
+linear_attention_transformer==0.19.1
+local-attention==1.11.2
+product-key-memory==0.3.0
+axial-positional-embedding==0.3.12
+linformer==0.2.3
+hyper-connections==0.4.2
+colt5-attention==0.11.2

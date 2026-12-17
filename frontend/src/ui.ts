@@ -1,3 +1,5 @@
+import { intlLocale } from './i18n';
+
 export function $<T extends HTMLElement = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) throw new Error(`#${id} fehlt im Markup`);
@@ -17,5 +19,5 @@ export function toast(message: string): void {
 
 export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / 1024 / 1024).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB`;
+  return `${(bytes / 1024 / 1024).toLocaleString(intlLocale(), { maximumFractionDigits: 1 })} MB`;
 }

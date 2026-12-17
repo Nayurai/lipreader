@@ -1,15 +1,17 @@
 """Backend-Tests ohne echte Modellgewichte.
 
 Die Modell-Tests laufen mit zufälligen Gewichten (Text ist dann Unsinn, aber der
-komplette Pfad Frontend-Format → Conformer → Beam Search wird durchlaufen).
+komplette Pfad Frontend-Format → Modell → Beam Search wird durchlaufen).
 
     LIPREADER_AUTO_AVSR_DIR=/pfad/zu/auto_avsr \
+    LIPREADER_MULTIVSR_DIR=/pfad/zu/multivsr \
     LIPREADER_FACE_MODEL=/pfad/zu/face_landmarker.task \
     python -m pytest tests -q
 """
 
 from __future__ import annotations
 
+import dataclasses
 import fractions
 import io
 import json
@@ -21,12 +23,15 @@ import av
 import numpy as np
 import pytest
 
-from app import activity, mouth, protocol, video
-from app.engine import pretty_text
+from app import activity, messages, mouth, protocol, video
+from app.engine import Transcription, pretty_text
+from app.protocol import Clip
 
 AUTO_AVSR = os.environ.get("LIPREADER_AUTO_AVSR_DIR", "")
+MULTIVSR = os.environ.get("LIPREADER_MULTIVSR_DIR", "")
 FACE_MODEL = os.environ.get("LIPREADER_FACE_MODEL", "")
 needs_model = pytest.mark.skipif(not Path(AUTO_AVSR, "espnet").is_dir(), reason="auto_avsr-Checkout fehlt")
+needs_multivsr = pytest.mark.skipif(not Path(MULTIVSR, "models.py").is_file(), reason="multivsr-Checkout fehlt")
 needs_face = pytest.mark.skipif(not Path(FACE_MODEL).is_file(), reason="face_landmarker.task fehlt")
 
 
@@ -91,17 +96,58 @@ def test_smoothing_keeps_current_centroid():
     assert np.allclose(sm[5].mean(axis=0), track[5].mean(axis=0))
 
 
+def fake_landmarks(cx: float = 320, cy: float = 240, half: float = 100) -> np.ndarray:
+    """478 Punkte in einer Box; Augen-/Nasen-Indizes auf typische Höhen gesetzt."""
+    rng = np.random.default_rng(6)
+    lm = np.column_stack([rng.uniform(cx - half, cx + half, 478), rng.uniform(cy - half, cy + half, 478)])
+    lm[mouth.LOWER_LID, 1] = cy - 0.2 * half
+    lm[mouth.NOSE_BOTTOM, 1] = cy + 0.25 * half
+    return lm
+
+
+def test_face_region_matches_calibration():
+    lm = fake_landmarks()
+    lo, hi = lm.min(axis=0), lm.max(axis=0)
+    bs = max(hi - lo) / 2
+    cx, cy, side, mask = mouth.face_region(lm)
+    assert math.isclose(side, mouth.FACE_SIDE * bs)
+    assert math.isclose(cy, (lo[1] + hi[1]) / 2 + mouth.FACE_DY * bs)
+    assert mouth.MASK_MIN <= mask <= mouth.MASK_MAX
+
+
+def test_face_crop_masks_upper_part():
+    rgb = np.random.default_rng(7).integers(0, 255, (480, 640, 3), dtype=np.uint8)
+    region = mouth.face_region(fake_landmarks())
+    crop = mouth.crop_face(rgb, region)
+    assert crop.shape == (96, 96, 3) and crop.dtype == np.uint8
+    rows = int(round(region[3]))
+    assert (crop[:rows] == mouth.FACE_FILL).all()
+    assert crop[rows:].std() > 10
+
+
 # ------------------------------------------------------------------- Protokoll
-def test_protocol_roundtrip():
-    frames = np.random.default_rng(2).integers(0, 255, (40, 96, 96), dtype=np.uint8)
-    seg_id, out = protocol.parse_segment(protocol.encode_segment(7, frames))
-    assert seg_id == 7 and np.array_equal(out, frames)
+def test_protocol_roundtrip_raw_and_jpeg():
+    rng = np.random.default_rng(2)
+    mouths = rng.integers(0, 255, (40, 96, 96), dtype=np.uint8)
+    faces = np.full((40, 96, 96, 3), 90, dtype=np.uint8)
+    seg = protocol.parse_segment(protocol.encode_segment(7, "en", mouth=mouths))
+    assert seg.seg_id == 7 and seg.lang == "en" and np.array_equal(seg.clip.mouth, mouths) and seg.clip.face is None
+    seg = protocol.parse_segment(protocol.encode_segment(8, "auto", mouth=mouths, face=faces, jpeg=True))
+    assert seg.lang == "auto" and seg.clip.face.shape == (40, 96, 96, 3)
+    assert np.abs(seg.clip.face.astype(int) - 90).max() <= 3  # JPEG-Verlust
 
 
-def test_protocol_rejects_wrong_size():
-    bad = protocol.HEADER.pack(b"LRV1", 1, 64, 64, 25, 0, 1) + bytes(64 * 64)
-    with pytest.raises(protocol.ProtocolError):
-        protocol.parse_segment(bad)
+def test_protocol_rejects_bad_messages():
+    good = protocol.encode_segment(1, "de", face=np.zeros((10, 96, 96, 3), np.uint8))
+    for bad in (good[:-5], good + b"x", b"LRV1" + good[4:], good.replace(b'"de"', b'"xx"')):
+        with pytest.raises(protocol.ProtocolError):
+            protocol.parse_segment(bad)
+
+
+def test_messages_have_both_languages():
+    assert set(messages.TEXTS["de"]) == set(messages.TEXTS["en"])
+    err = protocol.ProtocolError("proto_frames", max=750)
+    assert "750" in err.text("en") and "Frames" in str(err)
 
 
 # ---------------------------------------------------------------- Aktivität
@@ -145,6 +191,59 @@ def test_strip_audio_and_resample():
     assert ticks == list(range(len(ticks))) and 49 <= len(ticks) <= 51
 
 
+# ---------------------------------------------------------------- Sprachwahl
+class FakeEngine:
+    def __init__(self, name: str, detect: str = "de") -> None:
+        self.name, self.state, self.detect, self.calls = name, "ready", detect, []
+
+    def transcribe(self, frames, lang=None):
+        self.calls.append((frames.ndim, lang))
+        return Transcription(self.name, self.name, len(frames), 1, lang or "en")
+
+    def detect_language(self, frames):
+        return self.detect, 0.9
+
+    def status(self):
+        return {"state": self.state, "device": "cpu"}
+
+
+def make_recognizer(detect: str = "de"):
+    from app.config import load_settings
+    from app.recognizer import Recognizer
+
+    rec = Recognizer(load_settings())
+    rec.avsr, rec.multi = FakeEngine("avsr"), FakeEngine("multi", detect)
+    return rec
+
+
+def test_recognizer_routes_languages():
+    m = np.zeros((20, 96, 96), np.uint8)
+    f = np.zeros((20, 96, 96, 3), np.uint8)
+    rec = make_recognizer("de")
+    assert rec.transcribe(Clip(mouth=m), "en").text == "avsr"
+    assert rec.transcribe(Clip(face=f), "de").text == "multi"
+    r = rec.transcribe(Clip(mouth=m, face=f), "auto")
+    assert r.text == "multi" and r.lang == "de" and r.lang_confidence == 0.9
+    rec = make_recognizer("en")
+    r = rec.transcribe(Clip(mouth=m, face=f), "auto")
+    assert r.text == "avsr" and r.lang == "en"  # Englisch liest das genauere Modell
+
+
+def test_recognizer_fallbacks_and_tracks():
+    from app.engine import EngineNotReady
+
+    f = np.zeros((20, 96, 96, 3), np.uint8)
+    rec = make_recognizer()
+    assert rec.tracks("en") == ["mouth"] and rec.tracks("de") == ["face"] and rec.tracks("auto") == ["mouth", "face"]
+    rec.avsr.state = "error"
+    assert rec.tracks("en") == ["face"]
+    assert rec.transcribe(Clip(face=f), "en").text == "multi"  # Englisch über MultiVSR
+    rec.multi.state = "error"
+    assert rec.available() == {"en": False, "de": False, "auto": False}
+    with pytest.raises(EngineNotReady):
+        rec.transcribe(Clip(face=f), "de")
+
+
 # -------------------------------------------------------------------- Modell
 @pytest.fixture(scope="module")
 def engine():
@@ -158,11 +257,36 @@ def engine():
     return eng
 
 
+@pytest.fixture(scope="module")
+def multi_engine():
+    from app.config import load_settings
+    from app.multivsr import MultiVSREngine
+
+    eng = MultiVSREngine(dataclasses.replace(load_settings(), multivsr_beam=2))
+    eng._load_weights = lambda model, visual: None  # zufällige Gewichte
+    eng.load()
+    assert eng.state == "ready", eng.error
+    return eng
+
+
 @needs_model
 def test_engine_runs_on_frontend_format(engine):
     frames = np.random.default_rng(4).integers(0, 255, (30, 96, 96), dtype=np.uint8)
     result = engine.transcribe(frames)
     assert isinstance(result.text, str) and result.frames == 30
+
+
+@needs_multivsr
+def test_multivsr_runs_on_face_format(multi_engine):
+    from app.multivsr import EOT, WhisperText
+
+    faces = np.random.default_rng(8).integers(0, 255, (20, 96, 96, 3), dtype=np.uint8)
+    lang, conf = multi_engine.detect_language(faces)
+    assert lang in ("en", "de") and 0.5 <= conf <= 1.0
+    result = multi_engine.transcribe(faces, "de")
+    assert isinstance(result.text, str) and result.lang == "de" and result.frames == 20
+    text = WhisperText(Path(MULTIVSR, "checkpoints", "multilingual", "vocab.json"))
+    assert text.decode([]) == "" and text.decode([EOT, EOT + 5]) == ""
 
 
 @needs_model
@@ -173,28 +297,43 @@ def test_api_end_to_end(engine, monkeypatch):
 
     from app import main
 
-    monkeypatch.setattr(main, "engine", engine)
+    rec = make_recognizer()
+    rec.avsr = engine
+    rec.multi.state = "error"  # nur Englisch geladen
+    monkeypatch.setattr(main, "recognizer", rec)
     client = TestClient(main.app)
     health = client.get("/api/health").json()
     assert health["model"]["state"] == "ready"
+    assert health["model"]["languages"] == {"en": True, "de": False, "auto": False}
 
     frames = np.random.default_rng(5).integers(0, 255, (20, 96, 96), dtype=np.uint8)
-    with client.websocket_connect("/ws/transcribe") as ws:
+    faces = np.zeros((20, 96, 96, 3), np.uint8)
+    with client.websocket_connect("/ws/transcribe?ui=en") as ws:
         assert json.loads(ws.receive_text())["type"] == "hello"
-        ws.send_bytes(protocol.encode_segment(1, frames))
+        ws.send_bytes(protocol.encode_segment(1, "en", mouth=frames))
         assert json.loads(ws.receive_text()) == {"type": "processing", "id": 1}
         result = json.loads(ws.receive_text())
-        assert result["type"] == "result" and result["id"] == 1
+        assert result["type"] == "result" and result["id"] == 1 and result["lang"] == "en"
+        ws.send_bytes(protocol.encode_segment(2, "de", face=faces, jpeg=True))
+        assert json.loads(ws.receive_text())["type"] == "processing"
+        err = json.loads(ws.receive_text())
+        assert err["type"] == "error" and err["code"] == "model" and "language" in err["message"]
+        ws.send_bytes(b"LRV2garbage")
+        err = json.loads(ws.receive_text())
+        assert err["code"] == "protocol" and err["message"] == messages.tr("en", "proto_header")
 
     with pytest.raises(WebSocketDisconnect):  # fremde Origin wird abgewiesen
         with client.websocket_connect("/ws/transcribe", headers={"origin": "https://evil.example"}):
             pass
 
     body = make_video(seconds=1.5)
-    resp = client.post("/api/transcribe-video", content=body, headers={"content-type": "video/mp4"})
+    assert client.post("/api/transcribe-video?lang=de", content=body).status_code == 503
+    resp = client.post("/api/transcribe-video?lang=en", content=body, headers={"content-type": "video/mp4"})
     events = [json.loads(line) for line in resp.text.splitlines() if line]
     kinds = [e["type"] for e in events]
     assert kinds[0] == "stage" and "info" in kinds
     info = next(e for e in events if e["type"] == "info")
     assert info["audio_removed"] is True
     assert events[-1]["type"] == "error" and "kein Gesicht" in events[-1]["message"]
+    resp = client.post("/api/transcribe-video?lang=en&ui=en", content=body)
+    assert "No face" in resp.text.splitlines()[-1]

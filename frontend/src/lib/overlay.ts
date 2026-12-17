@@ -1,4 +1,5 @@
-// Overlay über dem Video: Gesichts-Box (vier Ecken) und Mundregion (gedrehtes Quadrat).
+// Overlay über dem Video: Gesichts-Box (vier Ecken) und der gesendete Ausschnitt
+// (Mund als gedrehtes Quadrat oder unteres Gesicht als Rechteck).
 // Wird in jedem requestAnimationFrame aktualisiert und bewegt ausschließlich über
 // transform/opacity – kein Layout, kein Repaint der Seite.
 
@@ -78,7 +79,8 @@ export class FaceOverlay {
     c.box.h = lerp(c.box.h, t.box.h, EASE);
     c.roi.x = lerp(c.roi.x, t.roi.x, EASE);
     c.roi.y = lerp(c.roi.y, t.roi.y, EASE);
-    c.roi.size = lerp(c.roi.size, t.roi.size, EASE);
+    c.roi.w = lerp(c.roi.w, t.roi.w, EASE);
+    c.roi.h = lerp(c.roi.h, t.roi.h, EASE);
     c.roi.angle = lerp(c.roi.angle, t.roi.angle, EASE);
 
     const s = this.scale;
@@ -93,13 +95,14 @@ export class FaceOverlay {
     bl.style.transform = `translate3d(0, ${h - CORNER}px, 0)`;
     br.style.transform = `translate3d(${w - CORNER}px, ${h - CORNER}px, 0)`;
 
-    const size = c.roi.size * s;
+    const rw = c.roi.w * s;
+    const rh = c.roi.h * s;
     this.roi.style.transform = `translate3d(${c.roi.x * s}px, ${c.roi.y * s}px, 0) rotate(${c.roi.angle}rad)`;
-    this.roiFill.style.transform = `scale(${size}, ${size})`;
+    this.roiFill.style.transform = `scale(${rw}, ${rh})`;
     const [top, bottom, left, right] = this.edges;
-    top.style.transform = `scaleX(${size})`;
-    bottom.style.transform = `translate3d(0, ${size - EDGE}px, 0) scaleX(${size})`;
-    left.style.transform = `scaleY(${size})`;
-    right.style.transform = `translate3d(${size - EDGE}px, 0, 0) scaleY(${size})`;
+    top.style.transform = `scaleX(${rw})`;
+    bottom.style.transform = `translate3d(0, ${rh - EDGE}px, 0) scaleX(${rw})`;
+    left.style.transform = `scaleY(${rh})`;
+    right.style.transform = `translate3d(${rw - EDGE}px, 0, 0) scaleY(${rh})`;
   }
 }

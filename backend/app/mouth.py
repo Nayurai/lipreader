@@ -4,8 +4,13 @@ auto_avsr richtet jedes Bild per Ähnlichkeitstransformation an einem mittleren
 Gesicht (20words_mean_face.npy, 256×256) aus und schneidet 96×96 px um die Mundmitte.
 Als stabile Punkte dienen: rechtes Auge, linkes Auge, Nasenunterkante, Mundmitte.
 
+Für MultiVSR (Deutsch/Automatisch) gibt es zusätzlich einen Gesichtsausschnitt:
+96×96 RGB, so platziert wie die Trainingsdaten (an den Beispielvideos der Autoren
+kalibriert). Alles oberhalb der Linie zwischen Unterlid und Nase wird grau gefüllt –
+Augen und Stirn verlassen das Gerät nicht, die Erkennung bleibt praktisch gleich.
+
 Die gleichen Konstanten und die gleiche Mathematik stecken in
-frontend/src/lib/mouth.ts – bei Änderungen beide Seiten anpassen.
+frontend/src/lib/mouth.ts und frontend/src/lib/face.ts – bei Änderungen beide Seiten anpassen.
 """
 
 from __future__ import annotations
@@ -37,6 +42,15 @@ LEFT_EYE = [362, 385, 387, 263, 373, 380]
 NOSE_BOTTOM = [98, 97, 2, 326, 327]
 MOUTH = [61, 40, 37, 0, 267, 270, 291, 321, 314, 17, 84, 91, 78, 81, 13, 311, 308, 402, 14, 178]
 
+# Gesichtsausschnitt für MultiVSR, relativ zur Landmarken-Box (Mitte c, bs = halbe längere Seite):
+# Mitte c + (0, FACE_DY·bs), Kantenlänge FACE_SIDE·bs. Kalibriert an multivsr/samples.
+FACE_SIDE = 2.34
+FACE_DY = -0.14
+FACE_FILL = 128
+LOWER_LID = [145, 374, 153, 380]
+MASK_AT = 0.35  # graue Fläche endet 35 % des Wegs vom Unterlid zur Nase
+MASK_MIN, MASK_MAX = 36.0, 56.0  # Grenzen der grauen Fläche in Zeilen (von 96)
+
 # Merkmale für die visuelle Sprachaktivität: Lippenabstände relativ zum Augenabstand
 FEATURE_PAIRS = [(13, 14), (82, 87), (312, 317), (0, 17), (61, 291)]
 
@@ -51,6 +65,48 @@ def stable_points(lm: np.ndarray) -> np.ndarray:
             lm[MOUTH].mean(axis=0),
         ]
     )
+
+
+def face_region(lm: np.ndarray) -> np.ndarray:
+    """lm: (478, 2) Pixel → [cx, cy, side, mask] – Ausschnitt in Pixeln, mask in Zeilen von 96."""
+    lo, hi = lm.min(axis=0), lm.max(axis=0)
+    bs = float(max(hi - lo)) / 2
+    cx = float(lo[0] + hi[0]) / 2
+    cy = float(lo[1] + hi[1]) / 2 + FACE_DY * bs
+    side = FACE_SIDE * max(bs, 1.0)
+    lid, nose = float(lm[LOWER_LID, 1].max()), float(lm[NOSE_BOTTOM, 1].mean())
+    line = lid + MASK_AT * (nose - lid)
+    mask = (line - (cy - side / 2)) / side * CROP
+    return np.array([cx, cy, side, float(np.clip(mask, MASK_MIN, MASK_MAX))], dtype=np.float64)
+
+
+def crop_face(rgb: np.ndarray, region: np.ndarray) -> np.ndarray:
+    """rgb: (H, W, 3) → (96, 96, 3) uint8, oberer Teil grau."""
+    cx, cy, side, mask = (float(v) for v in region)
+    scale = CROP / side
+    img, pre = rgb, 1.0
+    if scale < 0.5:  # erst flächig verkleinern, sonst Treppeneffekte
+        pre = min(1.0, scale * 2)
+        img = cv2.resize(rgb, None, fx=pre, fy=pre, interpolation=cv2.INTER_AREA)
+    s = scale / pre
+    m = np.array([[s, 0, -(cx * pre - side * pre / 2) * s], [0, s, -(cy * pre - side * pre / 2) * s]], dtype=np.float64)
+    out = cv2.warpAffine(
+        img, m, (CROP, CROP), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(FACE_FILL,) * 3
+    )
+    out[: int(round(mask))] = FACE_FILL
+    return out
+
+
+def smooth_series(track: list[np.ndarray | None], half: int = 6) -> list[np.ndarray | None]:
+    """Zentrierter gleitender Mittelwert (±half Frames) mit Lückenfüllung bis 12 Frames."""
+    vals = interpolate_gaps(track, max_gap=12)
+    out: list[np.ndarray | None] = [None] * len(vals)
+    for i, v in enumerate(vals):
+        if v is None:
+            continue
+        win = [vals[j] for j in range(max(0, i - half), min(len(vals), i + half + 1)) if vals[j] is not None]
+        out[i] = np.mean(win, axis=0)
+    return out
 
 
 def mouth_features(lm: np.ndarray) -> np.ndarray:
@@ -140,6 +196,7 @@ class FaceObservation:
     points: np.ndarray  # (4, 2) stabile Punkte in Pixeln
     features: np.ndarray  # (5,) Lippenmerkmale
     faces: int  # Anzahl erkannter Gesichter
+    region: np.ndarray | None = None  # [cx, cy, side, mask] für den Gesichtsausschnitt
 
 
 class FaceTracker:
@@ -188,4 +245,4 @@ class FaceTracker:
             area = float(span[0] * span[1])
             if area > best_area:
                 best, best_area = lm, area
-        return FaceObservation(stable_points(best), mouth_features(best), len(faces))
+        return FaceObservation(stable_points(best), mouth_features(best), len(faces), face_region(best))

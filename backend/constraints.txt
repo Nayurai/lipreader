@@ -1,0 +1,6 @@
+# Hält PyTorch fest, damit pip es beim Installieren von requirements.txt nicht aktualisiert
+# (einige MultiVSR-Abhängigkeiten würden sonst die neueste Version ziehen).
+#   pip install -r requirements.txt -c constraints.txt
+torch==2.4.1
+torchvision==0.19.1
+torchaudio==2.4.1

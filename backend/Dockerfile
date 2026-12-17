@@ -1,4 +1,4 @@
-# LipReader-Backend: Python 3.10, FastAPI, PyTorch, Auto-AVSR
+# LipReader-Backend: Python 3.10, FastAPI, PyTorch, Auto-AVSR (Englisch) + MultiVSR (Deutsch)
 #
 # Standard ist ein schlankes CPU-Image. Für NVIDIA-GPUs:
 #   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
@@ -9,6 +9,7 @@ FROM python:3.10-slim
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 # Auto-AVSR fest auf einen geprüften Commit pinnen
 ARG AUTO_AVSR_COMMIT=182b62837773ab01052d4ac21ef1d2203ea7d267
+ARG MULTIVSR_COMMIT=af28d8c4b687ee7e41942732eb240e0cdfff3ccd
 ARG FACE_LANDMARKER_URL=https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -27,23 +28,34 @@ RUN git init -q /opt/auto_avsr \
  && git -C /opt/auto_avsr checkout -q FETCH_HEAD \
  && rm -rf /opt/auto_avsr/.git /opt/auto_avsr/doc /opt/auto_avsr/tutorials
 
+# MultiVSR-Code (Modellaufbau + Whisper-Vokabular), ebenfalls fest gepinnt
+RUN git init -q /opt/multivsr \
+ && git -C /opt/multivsr remote add origin https://github.com/Sindhu-Hegde/multivsr.git \
+ && git -C /opt/multivsr fetch -q --depth 1 origin "${MULTIVSR_COMMIT}" \
+ && git -C /opt/multivsr checkout -q FETCH_HEAD \
+ && rm -rf /opt/multivsr/.git /opt/multivsr/samples /opt/multivsr/dataset
+
 RUN mkdir -p /opt/models \
  && curl -fsSL -o /opt/models/face_landmarker.task "${FACE_LANDMARKER_URL}"
 
 RUN pip install torch==2.4.1 torchvision==0.19.1 torchaudio==2.4.1 --index-url "${TORCH_INDEX_URL}"
 
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+COPY requirements.txt constraints.txt ./
+RUN pip install -r requirements.txt -c constraints.txt
 
 COPY app ./app
 
 RUN useradd --system --uid 10001 --home-dir /tmp lipreader
 USER lipreader
 
+# multivsr_slim.pth fehlt? Dann wird model.pth aus demselben Ordner genommen.
 ENV LIPREADER_AUTO_AVSR_DIR=/opt/auto_avsr \
+    LIPREADER_MULTIVSR_DIR=/opt/multivsr \
     LIPREADER_FACE_MODEL=/opt/models/face_landmarker.task \
     LIPREADER_CHECKPOINT=/weights/vsr_trlrs2lrs3vox2avsp_base.pth \
+    LIPREADER_MULTIVSR_MODEL=/weights/multivsr/multivsr_slim.pth \
+    LIPREADER_MULTIVSR_FEATURES=/weights/multivsr/feature_extractor.pth \
     HOME=/tmp
 
 EXPOSE 8000

@@ -18,13 +18,15 @@ from dataclasses import dataclass
 import av
 import numpy as np
 
+from .messages import Localized
+
 log = logging.getLogger("lipreader.video")
 
 FPS = 25
 DETECT_MAX_SIDE = 640
 
 
-class VideoError(ValueError):
+class VideoError(Localized):
     pass
 
 
@@ -46,10 +48,10 @@ def strip_audio(data: bytes | bytearray) -> tuple[bytes, bool]:
     try:
         src = av.open(io.BytesIO(data), mode="r")
     except Exception as exc:  # noqa: BLE001 – FFmpeg-Fehler aller Art
-        raise VideoError("Datei ist kein lesbares Video.") from exc
+        raise VideoError("video_unreadable") from exc
     with src:
         if not src.streams.video:
-            raise VideoError("Die Datei enthält keine Videospur.")
+            raise VideoError("video_no_stream")
         had_audio = bool(src.streams.audio)
         vin = src.streams.video[0]
         buf = io.BytesIO()
@@ -76,7 +78,7 @@ def probe(video_only: bytes, had_audio: bool) -> VideoInfo:
             duration = s.frames / rate
         width, height = s.codec_context.width, s.codec_context.height
     if not width or not height:
-        raise VideoError("Videoauflösung konnte nicht gelesen werden.")
+        raise VideoError("video_no_size")
     return VideoInfo(width, height, duration, rate, max(1, math.ceil(duration * FPS)), had_audio)
 
 
@@ -128,6 +130,13 @@ def iter_gray_frames(video_only: bytes, rotation: int) -> Iterator[tuple[int, np
     with av.open(io.BytesIO(video_only)) as c:
         for tick, frame in _resampled(c):
             yield tick, rotate(frame.to_ndarray(format="gray"), rotation)
+
+
+def iter_rgb_frames(video_only: bytes, rotation: int) -> Iterator[tuple[int, np.ndarray]]:
+    """RGB-Frames in voller Auflösung (Mund- und Gesichtsausschnitt)."""
+    with av.open(io.BytesIO(video_only)) as c:
+        for tick, frame in _resampled(c):
+            yield tick, rotate(frame.to_ndarray(format="rgb24"), rotation)
 
 
 def sample_frames(video_only: bytes, count: int, max_seconds: float) -> list[np.ndarray]:
